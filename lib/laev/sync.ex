@@ -287,7 +287,7 @@ defmodule Laev.Sync do
   records pushed), a full-sync result, or `{:error, reason}`.
   """
   def live_push do
-    if push_now?(), do: do_live_push(), else: :skip
+    if push_now?(), do: alone(&do_live_push/0), else: :skip
   end
 
   @doc """
@@ -358,7 +358,34 @@ defmodule Laev.Sync do
     * `{:error, reason}` — network / server problem (local state untouched)
   """
   def sync do
-    if enabled?(), do: run(), else: :disabled
+    if enabled?(), do: alone(fn -> run() end), else: :disabled
+  end
+
+  @doc """
+  Run `fun` with no other sync of this scope running beside it.
+
+  Two of them at once is how a watched episode came back unwatched. A pull
+  rewrites every file in `positions/` while the other sync is reading them to
+  work out what changed; it reads one of them mid-write, and that used to be
+  pushed as the newest truth. The writes are atomic now and an empty value is
+  no longer taken for a change, so this is the third of three locks on the same
+  door — but it is also the one that stops the two halves of a sync interleaving
+  at all, which no amount of care per file would.
+  
+  A site has its own reasons to call this (a page-open pull, a push after an
+  edit, an import), and roki had to wrap laev to get it. Keyed by the scope's
+  directory, so two users on one server do not wait on each other.
+
+  `:global.trans` is cluster-wide where there is a cluster and local where
+  there is not. A lock that cannot be taken within the retries runs anyway
+  rather than dropping the sync: being slow is better than being silent, and
+  the other two guards still hold.
+  """
+  def alone(fun) when is_function(fun, 0) do
+    case :global.trans({{__MODULE__, Laev.Scope.dir()}, self()}, fun, [node()], 60) do
+      :aborted -> fun.()
+      result -> result
+    end
   end
 
   @doc "Sync, but only log a one-line result to stderr (used at startup/exit)."
@@ -579,6 +606,16 @@ defmodule Laev.Sync do
 
   defp reconcile_one(coll, key, cur, old, now) do
     cond do
+      # An empty file where something was known. A position, a hold, a played
+      # line is never legitimately empty — laev writes "seen", "done", a number
+      # — so this is a file caught mid-write, and the answer is "I don't know",
+      # not "it is nothing now". It used to be pushed as the newest truth, and
+      # a watched episode came back unwatched on every device. The writes are
+      # atomic now (`Laev.Atomic`); this is the belt to that brace, and it also
+      # covers a file truncated by something that is not laev.
+      blank?(cur) and not is_nil(old) and not old["deleted"] ->
+        old
+
       # Present locally, unknown before → new record.
       not is_nil(cur) and is_nil(old) ->
         %{"data" => cur, "updated_at" => initial_ts(coll, key, cur, now), "deleted" => false}
@@ -644,6 +681,18 @@ defmodule Laev.Sync do
   defp pick(_coll, nil, b), do: b
   defp pick(_coll, a, nil), do: a
 
+  # The same rule the anime records have, for the same reason: between a record
+  # that says something and one that says nothing, the one that knows wins
+  # whatever the timestamps are. An empty position that reached the server from
+  # an older laev must not take a real mark with it.
+  defp pick(coll, a, b) when coll not in @caches do
+    cond do
+      blank?(a["data"]) and not blank?(b["data"]) and not b["deleted"] -> b
+      blank?(b["data"]) and not blank?(a["data"]) and not a["deleted"] -> a
+      true -> newer(a, b)
+    end
+  end
+
   # What MyAnimeList says about an anime, where one side may not have been
   # told. Asking MAL about an anime that isn't on your list answers with no
   # status at all, and such a record used to win on a timestamp and overwrite
@@ -667,6 +716,11 @@ defmodule Laev.Sync do
 
   defp knows_status?(%{"data" => %{"status" => status}}) when is_binary(status) and status != "", do: true
   defp knows_status?(_record), do: false
+
+  # A record that says nothing. Only strings: a watchlist entry or an anime
+  # record is a map, and an empty map there is a different question.
+  defp blank?(data) when is_binary(data), do: String.trim(data) == ""
+  defp blank?(_data), do: false
 
   defp ts(%{"updated_at" => t}) when is_integer(t), do: t
   defp ts(_), do: 0
@@ -703,7 +757,7 @@ defmodule Laev.Sync do
 
   defp write_json_map(path, map) do
     File.mkdir_p!(Path.dirname(path))
-    File.write(path, Jason.encode!(map))
+    Laev.Atomic.write(path, Jason.encode!(map))
   rescue
     _ -> :ok
   end
@@ -741,7 +795,7 @@ defmodule Laev.Sync do
         # hasn't got a file only this one writes. That is not a deletion.
         rec["deleted"] -> unless mine?(key, shape), do: File.rm(path)
         keep_local?(path, key, rec, shape) -> :ok
-        true -> File.write(path, terminate(to_string(rec["data"]), shape))
+        true -> Laev.Atomic.write(path, terminate(to_string(rec["data"]), shape))
       end
     end
 
@@ -797,7 +851,7 @@ defmodule Laev.Sync do
 
   defp save_sidecar(bundle, meta \\ %{}) do
     File.mkdir_p!(data_dir())
-    File.write(sidecar_path(), Jason.encode!(Map.merge(to_wire(bundle), meta)))
+    Laev.Atomic.write(sidecar_path(), Jason.encode!(Map.merge(to_wire(bundle), meta)))
   rescue
     _ -> :ok
   end

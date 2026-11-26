@@ -52,8 +52,15 @@ defmodule Laev.NextInListTest do
     refute next_after(ctx("movie", last_out.tmdb_id)),
            "the film after the last released one isn't out yet"
 
-    assert Enum.any?(entries, &(&1.date > Date.to_iso8601(Date.utc_today()))),
-           "the list still shows what's coming — that is what a list is for"
+    # And the list itself still shows it. Only while there *is* something
+    # announced: this asserted it unconditionally and started failing the day
+    # the announced Focker film came out, which says nothing about the rule.
+    announced = Enum.filter(entries, &(&1.date > Date.to_iso8601(Date.utc_today())))
+
+    if announced != [] do
+      assert Enum.all?(announced, & &1.title),
+             "the list still shows what's coming — that is what a list is for"
+    end
   end
 
   # Opening a list you are partway through should land where you are, not at a

@@ -348,7 +348,7 @@ defmodule Laev.Position do
   count it as watched without adding a runtime it never measured.
   """
   def set_watched(ctx, true) do
-    with key when is_binary(key) <- key(ctx), do: File.write(position_file(key), "seen")
+    with key when is_binary(key) <- key(ctx), do: Laev.Atomic.write(position_file(key), "seen")
     :ok
   rescue
     _ -> :ok
@@ -379,7 +379,7 @@ defmodule Laev.Position do
          {:ok, body} <- File.read(position_file(key)),
          {seconds, _} <- Integer.parse(String.trim(body)),
          true <- seconds >= runtime_s * 0.85 do
-      File.write(position_file(key), "done")
+      Laev.Atomic.write(position_file(key), "done")
       :promoted
     else
       _ -> :ok
@@ -407,7 +407,7 @@ defmodule Laev.Position do
                {:ok, body} <- File.read(Path.join(dir, name)),
                {at, _} <- Integer.parse(String.trim(body)),
                true <- at >= seconds * 0.85 do
-            File.write(Path.join(dir, name), "done") == :ok
+            Laev.Atomic.write(Path.join(dir, name), "done") == :ok
           else
             _ -> false
           end
@@ -434,7 +434,7 @@ defmodule Laev.Position do
          true <- old != new,
          false <- File.exists?(position_file(new)),
          {:ok, body} <- File.read(position_file(old)) do
-      File.write(position_file(new), body)
+      Laev.Atomic.write(position_file(new), body)
       File.rm(position_file(old))
       :moved
     else
@@ -488,7 +488,7 @@ defmodule Laev.Position do
     with key when is_binary(key) <- key(ctx) do
       path = dated_file(key)
       File.mkdir_p!(Path.dirname(path))
-      File.write(path, Integer.to_string(at))
+      Laev.Atomic.write(path, Integer.to_string(at))
     end
 
     :ok
@@ -788,7 +788,7 @@ defmodule Laev.Position do
   """
   def record(ctx, %{position: position, watched: watched, skipped: skipped} = sample) do
     with key when is_binary(key) <- key(ctx) do
-      File.write(played_file(key), played_line(watched, skipped, sample[:reported]))
+      Laev.Atomic.write(played_file(key), played_line(watched, skipped, sample[:reported]))
       log_seconds(sample[:log_seconds])
       # The same seconds, with a timestamp and the key on them: the day log
       # says how much a day held and this says what filled it. Every player
@@ -798,13 +798,13 @@ defmodule Laev.Position do
 
       cond do
         sample[:finished] ->
-          File.write(position_file(key), "done")
+          Laev.Atomic.write(position_file(key), "done")
 
         position < (sample[:floor] || 30) ->
-          File.write(position_file(key), "0")
+          Laev.Atomic.write(position_file(key), "0")
 
         true ->
-          File.write(position_file(key), "#{trunc(position)}")
+          Laev.Atomic.write(position_file(key), "#{trunc(position)}")
       end
     end
 
@@ -919,7 +919,7 @@ defmodule Laev.Position do
   defp script_path do
     File.mkdir_p!(data_dir())
     path = Path.join(data_dir(), "position.lua")
-    File.write!(path, @script)
+    Laev.Atomic.write!(path, @script)
     path
   end
 
@@ -1003,7 +1003,7 @@ defmodule Laev.Position do
       _ ->
         id = Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
         File.mkdir_p(data_dir())
-        File.write(path, id)
+        Laev.Atomic.write(path, id)
         id
     end
   rescue
