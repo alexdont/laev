@@ -54,14 +54,40 @@ defmodule Laev.Anime do
   """
   def set_status(mal_id, status) when is_integer(mal_id) and is_binary(status) do
     case get(mal_id) do
-      # The timestamp goes with it: laev just watched this, which is what puts it
-      # at the top of the Watchlist where you left it.
-      %{} = fields -> put_many(%{mal_id => %{fields | status: status, updated: System.os_time(:second)}})
+      # The timestamp stays where it was. Putting something on hold is a
+      # decision about an anime, not an evening spent watching it, and this
+      # stamped `now` — so the thing you had just given up on jumped to the top
+      # of your watch history as the most recent thing you had seen.
+      %{} = fields -> put_many(%{mal_id => %{fields | status: status}})
       _ -> :ok
     end
   end
 
   def set_status(_mal_id, _status), do: :ok
+
+  @doc """
+  What laev should keep as "last touched" for an anime, given what MyAnimeList
+  now says and what laev had before.
+
+  MyAnimeList bumps `updated_at` on *any* change to a list entry — a status, a
+  score, a note — so an import would otherwise bring back the same wrong date
+  that `set_status/2` no longer writes. Its timestamp is taken only when the
+  episode count has gone up, which is the one change that means watching;
+  anything else keeps the date laev already had.
+  """
+  def touched_at(%{} = incoming, nil), do: incoming[:updated]
+
+  def touched_at(%{} = incoming, %{} = known) do
+    if progressed?(incoming[:episodes_watched], known[:episodes_watched]),
+      do: incoming[:updated] || known[:updated],
+      else: known[:updated] || incoming[:updated]
+  end
+
+  defp progressed?(now, before) when is_integer(now) and is_integer(before), do: now > before
+  # Nothing to compare against — a first import, or a list that did not say —
+  # so MAL's date is the only one there is.
+  defp progressed?(_now, _before), do: true
+
 
   @doc """
   How many episodes the anime has, or nil.

@@ -3,6 +3,52 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.57
+
+**Two from roki, and the first of them was losing watch history.**
+
+### A half-written file could become the newest truth
+
+One account lost **48 position marks** between October and November: single
+episodes inside finished series, films that had been rated and dated. Each was
+a file read while a pull was rewriting it.
+
+`File.write/2` truncates and then fills, so there is a moment when the file is
+empty — and nothing stopped two syncs of one scope running at once. The second
+read `""` where a `"seen"` was, decided it had changed, stamped it with a fresh
+time and pushed it. Newest wins, so every device agreed that a watched episode
+was unwatched.
+
+Three guards, each enough on its own for the common case:
+
+* **`Laev.Atomic`** writes to a temporary file beside the real one and renames
+  it over, which is atomic on every filesystem laev runs on: a reader sees the
+  old contents or the new ones, never nothing. Every single-value write in
+  `Laev.Sync` and `Laev.Position` goes through it. (The day log stays an
+  append, which was already safe.)
+* **An empty value is unknown, not a change.** A position, a hold, a played
+  line is never legitimately empty, so an empty one is a file caught mid-write
+  and the honest reading is "I don't know". And where two records meet, the one
+  that says something beats the one that says nothing whatever the clock says
+  — the rule the anime records already had.
+* **`Laev.Sync.alone/1`** serialises per scope, keyed by the scope's directory
+  so two users on one server do not wait on each other. Re-entrant, because
+  `Laev.Shelf.rows/1` pushes while it renders and that can happen inside a
+  sync. A lock that cannot be taken runs anyway: being slow beats being silent.
+
+### Putting an anime on hold is not watching it
+
+A status change made an anime look like the most recent thing you had seen.
+Both halves moved the date: `Laev.Anime.set_status/2` stamped `now`, and
+MyAnimeList bumps `updated_at` on *any* change to an entry, which the next
+import brought back.
+
+`set_status/2` leaves the date alone now, and an import takes MAL's timestamp
+only when the episode count has gone up — `Laev.Anime.touched_at/2`, which is
+the one change that means watching. A first import, or a list that does not say
+how many episodes are watched, still takes MAL's date: somebody watching on
+MyAnimeList's own site is exactly the case that must keep working.
+
 ## 0.1.56
 
 **A French subtitle is not Japanese.**

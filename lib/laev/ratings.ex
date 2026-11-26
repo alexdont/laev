@@ -102,7 +102,10 @@ defmodule Laev.Ratings do
       with {:ok, entries} <- MAL.list(&report.("  #{&1}")) do
         # Every anime on the list described in one go — title, episode count,
         # episode length — so the stats page and the lists never ask again.
-        Anime.put_many(Map.new(entries, &{&1.mal_id, described(&1)}))
+        # What laev knew before this import, so a MAL timestamp moved by a
+        # status change rather than by watching does not become a watch date.
+        known = Anime.all()
+        Anime.put_many(Map.new(entries, &{&1.mal_id, described(&1, known[&1.mal_id])}))
 
         carried = carry_over_to_mal(report)
         cleared = clear_tmdb_anime_marks(report)
@@ -132,14 +135,16 @@ defmodule Laev.Ratings do
     end
   end
 
-  defp described(entry) do
+  defp described(entry, known) do
     %{
       title: entry.title,
       episodes: entry.episodes,
       seconds: entry.episode_seconds,
       status: entry.status,
       score: entry.score,
-      updated: entry.updated
+      # Not simply MAL's: see `Laev.Anime.touched_at/2`. MAL moves it for a
+      # status or a score, and neither is a thing you watched.
+      updated: Anime.touched_at(%{updated: entry.updated, episodes_watched: entry.episodes_watched}, known)
     }
   end
 
