@@ -5,7 +5,7 @@ Earlier releases are described in full at
 
 ## 0.1.57
 
-**Two from roki, and the first of them was losing watch history.**
+**Three from roki, and the first of them was losing watch history.**
 
 ### A half-written file could become the newest truth
 
@@ -48,6 +48,50 @@ only when the episode count has gone up — `Laev.Anime.touched_at/2`, which is
 the one change that means watching. A first import, or a list that does not say
 how many episodes are watched, still takes MAL's date: somebody watching on
 MyAnimeList's own site is exactly the case that must keep working.
+
+### A second season numbered like a first played the first one's episodes
+
+*Cyberpunk: Edgerunners 2* is TMDB season 2 and MyAnimeList 61990, and both
+number its episodes 1..10. Asked for episode 3, laev refused every file named
+"S02E03" as some other episode and accepted "S01E03" — so what played, for ten
+episodes, was season 1.
+
+The rule read a season without knowing which of the two numberings the file had
+used. For anime there are two: the entry's own, which is what MyAnimeList
+counts and what the caller asks for, and TMDB's. `Laev.Episodes.season_ok?/3`
+now reads the season together with the number:
+
+* the file used **TMDB's** number, so it carries TMDB's season and they go
+  together — the ordinary case, and the one that was backwards;
+* the file used the **entry's own** number while TMDB counts differently, which
+  means TMDB merged the cours: a file saying season 1 is naming that merged
+  season, whose episode 3 belongs to the first cour;
+* **nothing to compare with** — laev's own anime path sets no TMDB number at
+  all — the entry's own numbering, held to the entry's own season when it is
+  known. This case used to demand "any season but the first", which refused
+  every "S01E03" there is: the normal streaming-rip naming of a first season
+  was being thrown away before anyone saw it.
+
+A pack holding more than one season is now also given the season when the
+numberings agree, so it gives up *this* season's episode 3 rather than the
+first file it finds numbered 3.
+
+On the search side, the season a sequel claims was read only from "Season N"
+and "Nth Season", so "Cyberpunk: Edgerunners 2" came out as season 1 and every
+S02 release was dropped before ranking. `Laev.Sources.season_hint/1` now reads
+a trailing "2" or "II" as well — capped at 9, because *Area 88* is a name and
+not an eighty-eighth season — and a release is matched against it by every form
+it might use: "S02E03", a bare "S02", "Season 2", "2nd Season", a range like
+"[S01-02]" (kept, and the file picked out of it by season), and a roman numeral
+carried over from the title. That last one is not a nicety: of the season-4
+*Overlord* packs on nyaa exactly one is named "S04" and the rest are "Overlord
+IV", so reading only the S-forms would have thrown all of them away.
+
+A pack that names no season at all is dropped when a later season is wanted —
+it is no evidence of holding that season, and the cost of keeping it is silent,
+since every season's files are numbered from one. And if holding releases to a
+season would leave nothing at all, the season is what gets dropped instead: a
+guess must not turn a found episode into "no sources".
 
 ## 0.1.56
 

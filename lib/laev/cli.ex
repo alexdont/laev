@@ -2721,7 +2721,7 @@ defmodule Laev.CLI do
         # anime ships as season batches, and an episode-numbered search can't
         # even see them ("MARRIAGETOXIN 07" finds nothing; the batch is named
         # "(01-13)"). Same reuse the continue path has always had.
-        case reuse_pack(ctx, episode: n) do
+        case reuse_pack(ctx, rd_opts(ctx.season, n)) do
           :played ->
             :ok
 
@@ -2730,7 +2730,7 @@ defmodule Laev.CLI do
             q = Sources.anime_episode_query(search_title, n)
 
             with_library(q, sources)
-            |> probe_and_pick([episode: n], ctx)
+            |> probe_and_pick(rd_opts(ctx.season, n), ctx)
         end
     end
   end
@@ -2747,6 +2747,11 @@ defmodule Laev.CLI do
       poster_path: details["poster_path"],
       anime: true,
       search_title: search_title,
+      # The picked entry *is* the season here, and its title is the only place
+      # that says which one — so a release and a file out of a pack can both be
+      # held to it. Nil for a base entry, which is how it was for every entry
+      # until now, sequels included.
+      season: Sources.season_hint(search_title),
       mal_id: mal_id || mal_id_for(%{type: title.type, tmdb_id: title.id, title: title.title, search_title: search_title})
     )
   end
@@ -6393,12 +6398,19 @@ defmodule Laev.CLI do
           # take the id from the match and carry any position saved under the old
           # key across with it.
           mal_id = (kitsu.anime && kitsu.anime[:mal_id]) || entry["mal_id"]
-          ctx = Map.merge(ctx, %{anime: true, search_title: search_title, mal_id: mal_id})
+          ctx =
+            Map.merge(ctx, %{
+              anime: true,
+              search_title: search_title,
+              mal_id: mal_id,
+              season: Sources.season_hint(search_title)
+            })
+
           Laev.Position.adopt(Map.put(ctx, :mal_id, nil), ctx)
 
           Sources.anime_episode_query(search_title, n)
           |> with_library(anime_episode_sources(search_title, n, kitsu.kitsu_id))
-          |> probe_and_pick([episode: n], ctx)
+          |> probe_and_pick(rd_opts(ctx.season, n), ctx)
 
         anime?(details) and type == "movie" ->
           kitsu = kitsu_lookup(entry["search_title"] || name)

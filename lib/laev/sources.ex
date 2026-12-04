@@ -204,9 +204,14 @@ defmodule Laev.Sources do
 
     tor = Task.await(torrentio, 25_000)
 
+    # The season to hold releases to: the caller's when it knows (TMDB's, when
+    # that season is this entry), else what the entry's own title says.
+    wanted = Keyword.get(opts, :season) || wanted_season(Keyword.get(opts, :search_title))
+
     sources =
       (tor ++ base)
-      |> Enum.filter(&anime_release_ok?(&1.name, episode, Keyword.get(opts, :search_title)))
+      |> Enum.filter(&episode_ok?(&1.name, episode))
+      |> for_season(wanted)
       |> Enum.sort_by(&score/1, :desc)
       |> Enum.uniq_by(& &1.hash)
       |> Enum.take(40)
@@ -214,37 +219,143 @@ defmodule Laev.Sources do
     {:ok, sources, scope}
   end
 
-  # Reject releases that clearly belong to a different season or a different
-  # single episode than the one being watched — the fuzzy title search and
-  # even id-scoped feeds occasionally leak franchise-wide.
-  defp anime_release_ok?(name, episode, search_title) do
-    wanted = wanted_season(search_title)
-
-    season_ok? =
-      case Regex.run(~r/\bs(?:eason)?\s*0*(\d+)\s*e/i, name) || Regex.run(~r/\bs0*(\d+)\b/i, name) do
-        [_, s] -> String.to_integer(s) == wanted
-        _ -> true
-      end
-
-    # A batch/range (contains the episode, RD extracts it) or a release that
-    # names *this* episode is fine; a single release naming a *different*
-    # episode is not.
-    episode_ok? = batch?(name) or release_has_episode?(name, episode) or not names_single_episode?(name)
-
-    season_ok? and episode_ok?
+  # Reject releases that clearly belong to a different single episode than the
+  # one being watched — the fuzzy title search and even id-scoped feeds
+  # occasionally leak franchise-wide. A batch/range (contains the episode, RD
+  # extracts it) or a release naming *this* episode is fine.
+  defp episode_ok?(name, episode) do
+    batch?(name) or release_has_episode?(name, episode) or not names_single_episode?(name)
   end
 
-  # Season number implied by the picked entry's title ("2nd Season" → 2,
-  # "Season 3"/"3rd Season" → 3); base entries and movies are season 1.
-  defp wanted_season(nil), do: 1
+  @doc """
+  The releases to keep for the season wanted — all of them if that would be
+  none.
 
-  defp wanted_season(title) do
+  Nothing left for that season, while something was there, says the season we
+  worked out is not the one these releases are named with: an entry title read
+  wrong, or a show whose releases ignore seasons altogether. A guess must not
+  be allowed to turn a found episode into "no sources", so the guess is the
+  thing that gets dropped. What plays is still checked against what was asked
+  for — `Laev.Episodes` holds that line — so this costs a few probes, never a
+  wrong episode played.
+  """
+  def for_season(sources, wanted) when is_list(sources) and is_integer(wanted) do
+    case Enum.filter(sources, &season_ok?(&1.name, wanted)) do
+      [] -> sources
+      kept -> kept
+    end
+  end
+
+  @doc """
+  Does this release name the season wanted — or at least not another one?
+
+  A release that names no season at all is kept when it names one episode: the
+  fansub naming of a single episode ("[Group] Show - 03") says nothing about a
+  season, and it is very often the only way an episode exists.
+
+  One that names neither — "[Cunnysseur] Cyberpunk Edgerunners [Dual-Audio]" —
+  is a pack of some whole thing, and when a later season is wanted it is no
+  evidence of holding that season. The cost of keeping it is silent: every
+  season's files are numbered from one, so it hands over the *first* season's
+  episode 3 under the name of this season's, which is what happened to
+  *Cyberpunk: Edgerunners 2*. If it turns out to be all there is, `for_season/2`
+  keeps it anyway.
+  """
+  def season_ok?(name, wanted) when is_binary(name) and is_integer(wanted) do
+    case release_seasons(name) do
+      [] -> wanted == 1 or names_single_episode?(name)
+      seasons -> wanted in seasons
+    end
+  end
+
+  # Every season a release name claims: "S02E03" → [2], a bare "S03" → [3],
+  # "Season 2"/"2nd Season" → [2], a roman numeral carried over from the title
+  # ("Overlord IV") → [4], and a range ("S01-S03", "[S01-02]") → all of them,
+  # because a multi-season pack really does hold the episode and FilePick is
+  # given the season to find it with.
+  #
+  # The numeral matters more than it looks: of the season-4 Overlord packs on
+  # nyaa only one is named "S04" and the rest are "[ASW] Overlord IV (Batch)",
+  # so reading S-forms alone would have thrown away every one of them.
+  #
+  # Capitals only. A numeral is written in capitals in a release name, while a
+  # lowercase "v", "vi" or "ix" standing alone is as likely to be a word or a
+  # group's tag — and the cost of reading one wrong is a pack dropped.
+  defp release_seasons(name) do
+    ranges =
+      Regex.scan(~r/\bs0*(\d+)\s*[-~–]\s*s?0*(\d+)\b/i, name)
+      |> Enum.flat_map(fn [_, from, to] ->
+        from = String.to_integer(from)
+        to = String.to_integer(to)
+        if from <= to and to - from <= 20, do: Enum.to_list(from..to), else: []
+      end)
+
+    singles =
+      [
+        ~r/\bs(?:eason)?\s*0*(\d+)\s*e\d/i,
+        ~r/\bseason\s*0*(\d+)\b/i,
+        ~r/\b(\d+)(?:st|nd|rd|th)\s+season\b/i,
+        ~r/\bs0*(\d+)\b/i
+      ]
+      |> Enum.flat_map(fn re ->
+        case Regex.run(re, name) do
+          [_, season] -> [String.to_integer(season)]
+          _ -> []
+        end
+      end)
+
+    romans =
+      Regex.scan(~r/\b(I{2,3}|IV|IX|VI{0,3})\b/, name)
+      |> Enum.map(fn [_, numeral] -> roman(numeral) end)
+
+    Enum.uniq(ranges ++ singles ++ romans)
+  end
+
+  @doc """
+  The season a picked anime entry's own title claims, or nil.
+
+  MyAnimeList and Kitsu give each cour its own entry, and the entry's title is
+  where its season number lives: "Season 2", "2nd Season", or just a trailing
+  "2" or "II" — *Cyberpunk: Edgerunners 2*, *Overlord IV*. Reading only the
+  first two was how a sequel came out as season 1 and played season 1's files.
+
+  A bare trailing number counts only from 2 to 9. Anime entries are not named
+  "Season 12", and a title that simply ends in a bigger number — *Area 88* — is
+  named that, not numbered: taking 88 for a season would drop every release
+  there is and find nothing at all.
+  """
+  @spec season_hint(String.t() | nil) :: pos_integer() | nil
+  def season_hint(title) when is_binary(title) do
+    title = String.trim(title)
+
     cond do
       m = Regex.run(~r/\bseason\s*(\d+)\b/i, title) -> String.to_integer(Enum.at(m, 1))
       m = Regex.run(~r/\b(\d+)(?:st|nd|rd|th)\s+season\b/i, title) -> String.to_integer(Enum.at(m, 1))
-      true -> 1
+      m = Regex.run(~r/\s([2-9])$/, title) -> String.to_integer(Enum.at(m, 1))
+      m = Regex.run(~r/\s(I{2,3}|IV|IX|VI{0,3})$/, title) -> roman(Enum.at(m, 1))
+      true -> nil
     end
   end
+
+  def season_hint(_title), do: nil
+
+  defp roman(numeral) do
+    case String.upcase(numeral) do
+      "II" -> 2
+      "III" -> 3
+      "IV" -> 4
+      "V" -> 5
+      "VI" -> 6
+      "VII" -> 7
+      "VIII" -> 8
+      "IX" -> 9
+    end
+  end
+
+  # The season a search should hold releases to: what the caller knows, else
+  # what the entry's title says, else the first — a base entry is season 1.
+  defp wanted_season(nil), do: 1
+  defp wanted_season(title), do: season_hint(title) || 1
 
   @doc """
   Does this release name look like a season pack rather than one episode?

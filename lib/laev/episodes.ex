@@ -94,9 +94,11 @@ defmodule Laev.Episodes do
 
   A file saying "S02E01" is that episode whatever was asked for: a single-file
   release of another episode plays perfectly well and is not what anyone
-  clicked. For anime, a later cour is often season 2 of the release's own
-  numbering while TMDB has it as season 1, so the season is only checked for
-  being the first or not.
+  clicked.
+
+  For anime the season is read together with the number the file used, because
+  which of the two numberings it used is what says anything about its season.
+  See `season_ok?/3`.
   """
   def wrong_numbering?(file, ctx) when is_binary(file) do
     wanted = Enum.filter([ctx[:episode], ctx[:tmdb_episode]], &is_integer/1)
@@ -106,14 +108,7 @@ defmodule Laev.Episodes do
         season = String.to_integer(season)
         episode = String.to_integer(episode)
 
-        season_ok =
-          cond do
-            not ctx[:anime] -> season == ctx[:season]
-            ctx[:tmdb_episode] == ctx[:episode] -> season == 1
-            true -> season != 1
-          end
-
-        episode not in wanted or not season_ok
+        episode not in wanted or not season_ok?(season, episode, ctx)
 
       _ ->
         # Fansub style: "Show - 13v2 (1080p)".
@@ -125,6 +120,42 @@ defmodule Laev.Episodes do
   end
 
   def wrong_numbering?(_file, _ctx), do: false
+
+  @doc """
+  May a file naming this season hold the episode wanted?
+
+  The season alone means nothing until you know which numbering the file used,
+  and for anime there are two of them — the entry's own (what MyAnimeList
+  counts, and what the caller asked for) and TMDB's.
+
+  * It used TMDB's number, so it carries TMDB's season: they go together, and a
+    file putting that number in another season is another episode. This is the
+    ordinary case where both split the show the same way — *Cyberpunk:
+    Edgerunners 2* is TMDB season 2 and MAL 61990, both numbering 1..10 — and
+    the rule that stood here before said season 1 for exactly that case, so
+    every "S02E03" was refused and the season-1 file inside an [S01-02] pack
+    was accepted instead. Ten episodes of the wrong season played.
+  * It used the entry's own number, and TMDB numbers it differently — TMDB
+    merged the cours into one season. Then a file saying season 1 is naming
+    that merged season, whose episode 3 is the first cour's, not this one's;
+    any other season is the release numbering its own cour.
+  * Nothing to compare with (no TMDB number): the entry's own numbering, held
+    to the entry's own season if the caller knows it, and otherwise taken as
+    given. Before, this fell into "season != 1" and refused every "S01E03"
+    there is — laev's own anime path sets no TMDB number, so the normal
+    streaming-rip naming of a first season was being thrown away.
+  """
+  def season_ok?(season, episode, ctx) do
+    cond do
+      not ctx[:anime] -> season == ctx[:season]
+      episode == ctx[:tmdb_episode] -> season_is?(season, ctx[:season])
+      is_integer(ctx[:tmdb_episode]) -> season != 1
+      true -> season_is?(season, ctx[:season])
+    end
+  end
+
+  defp season_is?(_season, nil), do: true
+  defp season_is?(season, wanted), do: season == wanted
 
   @doc "Is this release a pack of several episodes rather than one?"
   def pack?(name) when is_binary(name),
@@ -138,8 +169,20 @@ defmodule Laev.Episodes do
   """
   def names_episode?(file, release_name, ctx) do
     episode = numbered_as(release_name, ctx)
-    season = if ctx[:anime], do: nil, else: ctx[:season]
 
-    is_integer(episode) and Laev.FilePick.names_episode?(file, season, episode)
+    is_integer(episode) and Laev.FilePick.names_episode?(file, season_asked(episode, ctx), episode)
+  end
+
+  # The season that goes with the number a release is being asked for. Anime
+  # used to be asked with no season at all, which is right only when the number
+  # is the entry's own while TMDB counts differently: then the release numbers
+  # its own cour and its season is its own business. When the two numberings
+  # agree, TMDB's season belongs with the number — that is how a pack holding
+  # two seasons gives up this season's episode 3 rather than the first one it
+  # finds numbered 3.
+  defp season_asked(episode, ctx) do
+    tmdb = ctx[:tmdb_episode]
+
+    if ctx[:anime] and is_integer(tmdb) and episode != tmdb, do: nil, else: ctx[:season]
   end
 end
