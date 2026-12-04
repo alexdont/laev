@@ -2937,14 +2937,38 @@ defmodule Laev.CLI do
   # Returns episode-specific releases first, then the show's batch packs
   # (either can contain the episode; RD's file picker extracts it).
   defp anime_episode_sources(search_title, episode, kitsu_id) do
-    {:ok, sources, _scope} =
+    {:ok, sources, _scope, report} =
       Sources.anime_episode_search(search_title, episode,
         kitsu_id: kitsu_id,
-        search_title: search_title
+        search_title: search_title,
+        report: true
       )
+
+    say_failed(Keyword.get(report, :failed, []))
 
     sources
   end
+
+  # A site that did not answer, said out loud. An anime episode is searched for
+  # three ways on one tracker, so one refusal from it takes the whole text
+  # search with it and leaves Torrentio alone — and a short list of sources, or
+  # none, then reads as "this episode does not exist". It is worth one faint
+  # line to say which it was.
+  defp say_failed([]), do: :ok
+
+  defp say_failed(failed) do
+    IO.puts(:stderr, IO.ANSI.format([:faint, "  ", Enum.map_join(failed, "; ", &failure_text/1), :reset]))
+  end
+
+  defp failure_text({site, status}) when is_atom(site) and is_integer(status),
+    do: "#{site} answered #{status} — showing what the rest had"
+
+  defp failure_text(:no_answer), do: "an indexer ran out of time — showing what the rest had"
+
+  defp failure_text(%{__exception__: true} = exception),
+    do: "an indexer failed: #{Exception.message(exception)}"
+
+  defp failure_text(other), do: "an indexer failed: #{inspect(other)}"
 
   # Fold per-episode titles/air dates into the bare numbered list, and
   # append upcoming episodes the count doesn't include yet (with air dates,
@@ -3946,10 +3970,17 @@ defmodule Laev.CLI do
     IO.puts(:stderr, "searching sources: #{query}")
     opts = if torrentio, do: [backend: :apibay, torrentio: torrentio], else: [backend: :apibay]
 
-    case Sources.search(query, opts) do
-      {:ok, []} -> no_sources("no sources found for \"#{query}\"")
-      {:ok, sources} -> sources
-      {:error, reason} -> no_sources("source search failed: #{inspect(reason)}")
+    case Sources.search(query, Keyword.put(opts, :report, true)) do
+      {:ok, [], report} ->
+        say_failed(Keyword.get(report, :failed, []))
+        no_sources("no sources found for \"#{query}\"")
+
+      {:ok, sources, report} ->
+        say_failed(Keyword.get(report, :failed, []))
+        sources
+
+      {:error, reason} ->
+        no_sources("source search failed: #{inspect(reason)}")
     end
   end
 

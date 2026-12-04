@@ -36,6 +36,62 @@ defmodule Laev.Sources do
   @torrentio "https://torrentio.strem.fun"
   @empty_hash "0000000000000000000000000000000000000000"
 
+  # How long a search may take, and how a retry has to fit inside it.
+  #
+  # Every indexer runs as a task and they are all collected together; a task
+  # that outlives `@gather_ms` is given up on. So an HTTP retry is only worth
+  # configuring if *every* attempt plus the waits between them still fits in
+  # that, or the retry would be spent on a request nobody is listening to any
+  # more — which is how a retry makes a search worse rather than better.
+  #
+  #     attempts * attempt_ms + (attempts - 1) * @retry_delay_ms <= @gather_ms
+  #
+  # Nyaa: 2 * 9_000 + 500 = 18_500. Apibay: 2 * 11_000 + 500 = 22_500.
+  # `request_budget/0` states it and a test does the arithmetic.
+  #
+  # The per-attempt windows are shorter than the single 15 s try they replace,
+  # and that is the trade: both sites answer in well under a second when they
+  # answer at all (measured, 2026-12-04: nyaa 0.25–1.05 s over eight requests,
+  # apibay 0.04–0.32 s over six), while a Nyaa failure takes eight to sixteen
+  # seconds to arrive. Waiting the full fifteen for one of those buys nothing;
+  # asking a second time does.
+  @gather_ms 25_000
+  @retry_delay_ms 500
+  @max_retries 1
+  @nyaa_attempt_ms 9_000
+  @apibay_attempt_ms 11_000
+
+  @doc """
+  The numbers above, so the arithmetic between them can be checked rather than
+  believed. A retry that outlives the wait for its own task is worse than no
+  retry at all.
+  """
+  def request_budget do
+    %{
+      gather_ms: @gather_ms,
+      retry_delay_ms: @retry_delay_ms,
+      attempts: @max_retries + 1,
+      nyaa_attempt_ms: @nyaa_attempt_ms,
+      apibay_attempt_ms: @apibay_attempt_ms
+    }
+  end
+
+  @doc """
+  How an indexer request asks again. One place, so the retry cannot be on in
+  the arithmetic and off in the request.
+  """
+  def indexer_options(attempt_ms) do
+    [
+      retry: :transient,
+      max_retries: @max_retries,
+      retry_delay: @retry_delay_ms,
+      receive_timeout: attempt_ms
+    ]
+  end
+
+  defp indexer_req(url, params, attempt_ms),
+    do: Req.new([url: url, params: params] ++ indexer_options(attempt_ms))
+
   @trackers [
     "udp://tracker.opentrackr.org:1337/announce",
     "udp://open.demonii.com:1337/announce",
@@ -46,6 +102,12 @@ defmodule Laev.Sources do
   @doc """
   Search for torrents. `opts[:backend]` is `:apibay` (default) or `:nyaa`.
   Returns `{:ok, [source]}` sorted best-first.
+
+  With `report: true` a successful answer comes back as
+  `{:ok, [source], late: n, failed: [reason]}` instead, so a caller can say
+  which site was missing from a short list rather than leaving it unexplained.
+  Without it the shape is unchanged. Either way, finding nothing while a site
+  failed is reported as that failure — see `outcome/4`.
   """
   def search(query, opts \\ []) do
     indexers =
@@ -61,7 +123,7 @@ defmodule Laev.Sources do
     # big coverage boost for movies/TV — added when `opts[:torrentio]` is given.
     indexers = indexers ++ torznab_indexer(query) ++ torrentio_indexer(opts)
 
-    merge_search(indexers, Keyword.take(opts, [:backend_timeout]))
+    merge_search(indexers, Keyword.take(opts, [:backend_timeout, :report]))
   end
 
   @doc "True when a Jackett/Prowlarr Torznab endpoint is configured."
@@ -88,20 +150,49 @@ defmodule Laev.Sources do
   defp merge_search(indexers, opts) do
     {oks, errors, late} = gather(indexers, Keyword.get(opts, :backend_timeout))
 
-    case oks do
-      [] ->
-        Enum.at(errors, 0, {:error, :no_sources})
+    outcome(oks, errors, late, Keyword.get(opts, :report, false))
+  end
 
-      _ ->
-        merged =
-          oks
-          |> Enum.flat_map(fn {:ok, list} -> list end)
-          |> Enum.sort_by(&score/1, :desc)
-          |> Enum.uniq_by(& &1.hash)
+  @doc """
+  What a round of indexers adds up to: the releases, or the reason there are
+  none.
 
-        if late > 0, do: {:ok, merged, late: late}, else: {:ok, merged}
+  Nothing found while a site failed is **not** an empty result. It is the
+  failure, and saying "no sources found for …" there tells somebody a film does
+  not exist because Nyaa answered 504 — which is how a 504 on one of two
+  episode queries came to read as a missing episode. `both_torrentios/1` has
+  always done this with its own two answers; this is the same rule for the
+  indexers around it.
+
+  Releases *and* a failure is a success, because what came back is worth having
+  and worth showing now. The failure is not dropped either: with `report: true`
+  it is handed back beside them, so a caller can say which site was missing
+  from a short list. Without it the shape is the plain `{:ok, releases}` every
+  caller already matches on.
+
+  Every indexer answering with nothing is still `{:ok, []}`: nobody having a
+  film is a real answer, and the only thing that turns it into an error is a
+  site having failed to give one.
+
+  `late` is the stragglers a deadline left behind — see `gather/2`.
+  """
+  def outcome(oks, errors, late, report?) do
+    merged =
+      oks
+      |> Enum.flat_map(fn {:ok, list} -> list end)
+      |> Enum.sort_by(&score/1, :desc)
+      |> Enum.uniq_by(& &1.hash)
+
+    cond do
+      oks == [] -> Enum.at(errors, 0, {:error, :no_sources})
+      merged == [] and errors != [] -> Enum.at(errors, 0)
+      report? or late > 0 -> {:ok, merged, late: late, failed: Enum.map(errors, &reason/1)}
+      true -> {:ok, merged}
     end
   end
+
+  defp reason({:error, reason}), do: reason
+  defp reason(other), do: other
 
   # Everything the sites gave, and how many were still thinking.
   #
@@ -114,28 +205,50 @@ defmodule Laev.Sources do
   # The default is no deadline, because the terminal would rather wait than
   # offer a short list — only a caller that has somewhere to put "still
   # checking" should pass one.
-  defp gather(indexers, nil) do
-    {oks, errors} =
-      indexers
-      |> Enum.map(&Task.async/1)
-      |> Task.await_many(25_000)
-      |> Enum.split_with(&match?({:ok, _}, &1))
+  # No deadline: wait up to the whole budget, and an indexer that has still
+  # not answered by then is a failure rather than a straggler. It has to be
+  # one or the other, and here it is the last word on the search — "still
+  # checking" would be a promise to a caller that is about to be told what it
+  # got. It is also the difference between a slow indexer being reported and
+  # it crashing the search: `Task.await_many/2` raises when its time is up,
+  # and that exit used to take the whole search down with it.
+  defp gather(indexers, nil), do: collect(indexers, @gather_ms, unanswered_mode(nil))
 
-    {oks, errors, 0}
-  end
+  # With a deadline the unanswered are stragglers, counted so the caller can
+  # say "still checking" and ask again.
+  defp gather(indexers, deadline) when is_integer(deadline),
+    do: collect(indexers, deadline, unanswered_mode(deadline))
 
-  defp gather(indexers, deadline) when is_integer(deadline) do
+  @doc """
+  What an indexer that has not answered counts as: a failure when the search
+  has run out of time altogether, a straggler when a caller set its own
+  deadline and will ask again.
+
+  It decides the shape of the answer, which is why it is a function and not
+  two literals: without a deadline the result has to stay the two-element
+  `{:ok, releases}` that every caller matches on, and a straggler count would
+  make it three.
+  """
+  def unanswered_mode(nil), do: :fail
+  def unanswered_mode(deadline) when is_integer(deadline), do: :count
+
+  # Public only so a test can hand it plain functions instead of a tracker:
+  # the property that matters — a slow indexer is reported rather than taking
+  # the search down — cannot be asserted over HTTP.
+  @doc false
+  def collect(indexers, waiting_ms, unanswered) do
     tasks = Enum.map(indexers, &Task.async/1)
-    answers = Task.yield_many(tasks, deadline)
+    answers = Task.yield_many(tasks, waiting_ms)
 
-    # A task still running is left running rather than killed: its request is
-    # already in flight, and the next search will find its answer cached.
     {done, late} =
       Enum.split_with(answers, fn
         {_task, {:ok, _result}} -> true
         _ -> false
       end)
 
+    # A task still running is left running rather than killed: its request is
+    # already in flight, and the next search will find its answer cached.
+    # One that died is shut down to collect it.
     for {task, nil} <- late, do: Task.shutdown(task, :brutal_kill)
 
     {oks, errors} =
@@ -143,7 +256,10 @@ defmodule Laev.Sources do
       |> Enum.map(fn {_task, {:ok, result}} -> result end)
       |> Enum.split_with(&match?({:ok, _}, &1))
 
-    {oks, errors, length(late)}
+    case unanswered do
+      :count -> {oks, errors, length(late)}
+      :fail -> {oks, errors ++ Enum.map(late, fn _ -> {:error, :no_answer} end), 0}
+    end
   end
 
   # ── query builders ────────────────────────────────────────────────
@@ -181,7 +297,12 @@ defmodule Laev.Sources do
   results rank first (exact file); batches follow (RD selects the episode file).
   Deduped by infohash.
 
-  Returns `{:ok, sources, :episode | :series | :mixed}`.
+  Returns `{:ok, sources, :episode | :series | :mixed}`, or, with
+  `report: true`, `{:ok, sources, scope, failed: [reason]}` — every site that
+  did not answer, Torrentio included. A short list of releases is worth
+  explaining: before this, a Nyaa 504 took both episode queries with it and
+  left the caller to decide between "this episode does not exist" and
+  "something broke", with nothing to tell them apart.
   """
   def anime_episode_search(title, episode, opts \\ []) do
     # Torrentio by Kitsu id runs alongside the Nyaa text search — it's the only
@@ -191,18 +312,20 @@ defmodule Laev.Sources do
     torrentio =
       Laev.Scope.async(fn ->
         case torrentio_anime(Keyword.get(opts, :kitsu_id), episode) do
-          {:ok, list} -> list
-          _ -> []
+          {:ok, list} -> {list, []}
+          {:error, reason} -> {[], [reason]}
+          _ -> {[], []}
         end
       end)
 
-    {base, scope} =
+    {base, scope, failed} =
       case text_episode_search(title, episode) do
-        {:ok, sources, scope} -> {sources, scope}
-        _ -> {[], :episode}
+        {:ok, sources, scope, failed} -> {sources, scope, failed}
+        {:error, reason} -> {[], :episode, [reason]}
+        _ -> {[], :episode, []}
       end
 
-    tor = Task.await(torrentio, 25_000)
+    {tor, tor_failed} = Task.await(torrentio, 25_000)
 
     # The season to hold releases to: the caller's when it knows (TMDB's, when
     # that season is this entry), else what the entry's own title says.
@@ -216,7 +339,11 @@ defmodule Laev.Sources do
       |> Enum.uniq_by(& &1.hash)
       |> Enum.take(40)
 
-    {:ok, sources, scope}
+    reported = Enum.uniq(failed ++ tor_failed)
+
+    if Keyword.get(opts, :report, false),
+      do: {:ok, sources, scope, failed: reported},
+      else: {:ok, sources, scope}
   end
 
   # Reject releases that clearly belong to a different single episode than the
@@ -384,21 +511,24 @@ defmodule Laev.Sources do
   # caps the result, and trimming first would spend those slots on releases
   # about to be discarded (the series query returns every episode of the show).
   defp text_episode_search(title, episode) do
-    [by_number, by_sxe, by_series] =
+    answers =
       [
-        fn -> search(anime_episode_query(title, episode), backend: :anime) end,
-        fn -> search(anime_sxe_query(title, episode), backend: :anime) end,
-        fn -> search(anime_movie_query(title), backend: :anime) end
+        fn -> search(anime_episode_query(title, episode), backend: :anime, report: true) end,
+        fn -> search(anime_sxe_query(title, episode), backend: :anime, report: true) end,
+        fn -> search(anime_movie_query(title), backend: :anime, report: true) end
       ]
       |> Enum.map(&Task.async/1)
       |> Task.await_many(30_000)
 
+    [by_number, by_sxe, by_series] = answers
+
     ep = results(by_number) ++ results(by_sxe)
     series = results(by_series)
+    failed = Enum.uniq(failed_in(answers))
 
     cond do
       ep == [] and series == [] ->
-        Enum.find([by_number, by_sxe, by_series], &match?({:error, _}, &1)) || {:ok, [], :episode}
+        Enum.find(answers, &match?({:error, _}, &1)) || {:ok, [], :episode, failed}
 
       true ->
         merged = (ep ++ series) |> Enum.uniq_by(& &1.hash)
@@ -410,12 +540,21 @@ defmodule Laev.Sources do
             true -> :mixed
           end
 
-        {:ok, merged, scope}
+        {:ok, merged, scope, failed}
     end
   end
 
   defp results({:ok, list}), do: list
+  defp results({:ok, list, _report}), do: list
   defp results(_), do: []
+
+  defp failed_in(answers) do
+    Enum.flat_map(answers, fn
+      {:ok, _list, report} -> Keyword.get(report, :failed, [])
+      {:error, reason} -> [reason]
+      _ -> []
+    end)
+  end
 
   # Does the release name mention this episode number as a standalone token
   # ("SAO - 01" yes; "S01" batch or "2012" no)?
@@ -441,7 +580,7 @@ defmodule Laev.Sources do
   # ── apibay (movies / live-action TV) ──────────────────────────────
 
   defp search_apibay(query) do
-    case Req.get(Req.new(url: @apibay, params: [q: query], retry: false, receive_timeout: 15_000)) do
+    case Req.get(indexer_req(@apibay, [q: query], @apibay_attempt_ms)) do
       {:ok, %{status: 200, body: body}} when is_list(body) ->
         {:ok,
          body
@@ -471,7 +610,11 @@ defmodule Laev.Sources do
     # c=1_2 is "Anime - English-translated"; sort by seeders server-side.
     params = [page: "rss", q: query, c: "1_2", f: "0", s: "seeders", o: "desc"]
 
-    case Req.get(Req.new(url: @nyaa, params: params, retry: false, receive_timeout: 15_000)) do
+    # Retried, because one refusal used to lose the whole text search: both
+    # episode queries go through here, and an anime search then falls back to
+    # Torrentio alone — which for a show Torrentio has not got reads to the
+    # user as "no sources" rather than "a site failed".
+    case Req.get(indexer_req(@nyaa, params, @nyaa_attempt_ms)) do
       {:ok, %{status: 200, body: body}} when is_binary(body) ->
         {:ok, body |> parse_nyaa_rss() |> Enum.sort_by(&score/1, :desc)}
 

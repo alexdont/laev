@@ -3,6 +3,54 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.58
+
+**One refusal from a tracker should not lose a search, or be reported as an
+empty one.**
+
+Nyaa answers 504 from some hosts — roughly half the time from one server,
+taking eight to sixteen seconds to do it. Two of the three queries an anime
+episode search makes go to Nyaa, and the request was built with
+`retry: false`, so one refusal left Torrentio alone. For a show Torrentio has
+not got, that reached the user as **"no sources found"**: a tracker being down,
+reported as an episode not existing.
+
+* **An indexer request asks again.** One retry on a transient status, for Nyaa
+  and for apibay, which had the same `retry: false`.
+* **The retry fits inside the wait.** Every indexer runs as a task that is
+  given up on after 25 seconds, so a retry that outlives that would be spent
+  on a request nobody is listening for any more. Both per-attempt windows are
+  shorter than the single 15-second try they replace — 2 × 9 s + 0.5 for Nyaa,
+  2 × 11 s + 0.5 for apibay — which is the right trade, since both sites answer
+  in well under a second when they answer at all, while a Nyaa failure takes
+  eight to sixteen seconds to arrive. `Laev.Sources.request_budget/0` states
+  the numbers and a test does the arithmetic, because a retry that cannot
+  finish is worse than none.
+* **Nothing found while a site failed is now reported as that failure**, not as
+  an empty result. Every indexer answering with nothing is still `{:ok, []}` —
+  nobody having a film is a real answer, and only a site failing to give one
+  turns it into an error. `both_torrentios/1` has always worked this way with
+  its own two answers; this is the same rule for the indexers around it. One
+  consequence worth naming: `Laev.Quality` kept a comment saying an indexer
+  that did not answer must not be cached as "no sources" for six hours, and
+  that is finally true — the empty-with-a-failure case used to slip past it as
+  a success and get written.
+* **A site that did not answer is said out loud.** `search/2` and
+  `anime_episode_search/3` take `report: true` and hand back which ones failed,
+  Torrentio included, and the terminal prints one faint line above the results
+  — "nyaa answered 504 — showing what the rest had". A short list of sources is
+  worth explaining. Without the option the shape is the same two-element
+  `{:ok, releases}` every caller already matches on.
+* **A hung indexer no longer takes the search down.** Without a deadline the
+  collection used `Task.await_many/2`, which *raises* when its time is up, and
+  that exit propagated out of the search. It is one unanswered indexer reported
+  as a failure now, with whatever the others gave.
+
+Not reproduced here: Nyaa answered 200 eight times out of eight from this
+machine, in 0.25–1.05 s. So this does not claim to fix that server's 504s — it
+makes one of them survivable, and makes the rest of the search say what
+happened.
+
 ## 0.1.57
 
 **Four from roki, and the first of them was losing watch history.**
