@@ -486,7 +486,12 @@ defmodule Laev.Sources do
   # Nyaa's RSS is small and regular; pull each item's fields directly rather
   # than take on an XML dependency. infoHash/seeders/size live in the
   # `nyaa:` namespace.
-  defp parse_nyaa_rss(xml) do
+  @doc """
+  Nyaa's RSS, as releases. Every one of them is marked anime, because nyaa is
+  an anime tracker — and that mark travels on the release itself rather than
+  being passed down from the caller.
+  """
+  def parse_nyaa_rss(xml) do
     ~r/<item>(.*?)<\/item>/s
     |> Regex.scan(xml, capture: :all_but_first)
     |> Enum.map(fn [item] ->
@@ -499,7 +504,7 @@ defmodule Laev.Sources do
       }
     end)
     |> Enum.reject(&(&1.hash == ""))
-    |> Enum.map(&build_source/1)
+    |> Enum.map(&(&1 |> build_source() |> mark_anime()))
   end
 
   # ── torrentio (public aggregator; fronts many trackers, keyed by IMDb id) ──
@@ -517,11 +522,24 @@ defmodule Laev.Sources do
   AnimeTosho don't carry. `{:ok, [source]}`; `{:ok, []}` when no kitsu id.
   """
   def torrentio_anime(nil, _episode), do: {:ok, []}
-  def torrentio_anime(kitsu_id, episode), do: fetch_torrentio("series/kitsu:#{kitsu_id}:#{episode}")
+
+  def torrentio_anime(kitsu_id, episode),
+    do: fetch_torrentio("series/kitsu:#{kitsu_id}:#{episode}") |> anime_results()
 
   @doc "Torrentio anime movie by Kitsu id."
   def torrentio_anime_movie(nil), do: {:ok, []}
-  def torrentio_anime_movie(kitsu_id), do: fetch_torrentio("movie/kitsu:#{kitsu_id}")
+  def torrentio_anime_movie(kitsu_id), do: fetch_torrentio("movie/kitsu:#{kitsu_id}") |> anime_results()
+
+  # Anime is marked on the release itself, where it is found, rather than
+  # passed down from whoever is watching: nyaa is an anime tracker and these
+  # two Torrentio paths are keyed by a Kitsu id, so there is nothing to get
+  # wrong. The mark then travels with the release into ranking, the picker and
+  # the post-probe ordering without any caller having to carry it — which
+  # matters because how a release's audio should be read depends on it.
+  defp anime_results({:ok, sources}), do: {:ok, Enum.map(sources, &mark_anime/1)}
+  defp anime_results(other), do: other
+
+  defp mark_anime(source), do: Map.put(source, :anime, true)
 
   # Both of Torrentio's answers, merged.
   #
@@ -700,7 +718,7 @@ defmodule Laev.Sources do
       }
     end)
     |> Enum.reject(&(&1.hash == ""))
-    |> Enum.map(&build_source/1)
+    |> Enum.map(&(&1 |> build_source() |> mark_anime()))
   end
 
   defp torznab_hash(item) do
@@ -1058,6 +1076,20 @@ defmodule Laev.Sources do
     |> Map.put(:cached, :library)
   end
 
+  # More than one audio language. "Dual-Audio", "Dual Audio", "DualAudio",
+  # "MULTi", a bare "DUAL" — all of them say the dub is in the file beside the
+  # original.
+  #
+  # What it must *not* read is "Multi-Subs", which says the opposite: that the
+  # audio is one language and the subtitles are many. Nearly every release that
+  # carries a dub says so twice ("[Dual-Audio][Multi-Subs]"), so the subtitle
+  # form was free to be read as audio, and a sub-only release ranked as if it
+  # held a dub.
+  @multi_audio ~r/\b(?:multi|dual)[\s._-]?audio\b|\b(?:multi|dual)\b(?![\s._-]*subs?\b)/i
+
+  # A dub, named as one: "[English Dub]", "Dubbed", a bare "Dub".
+  @dub ~r/\bdub(?:bed|s)?\b/i
+
   # Release-name language tags. `nil` means untagged, which in practice means
   # English on the indexers we query; "multi" covers dual-audio releases.
   @lang_detect [
@@ -1070,7 +1102,7 @@ defmodule Laev.Sources do
     # in the filename).
     {"ru", ~r/\b(rus|russian|lostfilm|newstudio|hdrezka|mvo|avo|dvo)\b/i},
     {"hi", ~r/\b(hindi)\b/i},
-    {"multi", ~r/\b(multi|dual)\b/i}
+    {"multi", @multi_audio}
   ]
   @english ~r/\b(eng|english)\b/i
 
@@ -1150,6 +1182,11 @@ defmodule Laev.Sources do
     * `strict_audio:` — keep only releases whose *audio* carries that language.
       Subtitles do not count: somebody learning French needs French speech, and
       a French subtitle track on a Japanese dub is not that.
+    * `anime: true` — read these releases as anime: untagged audio is the
+      original rather than English, and a dub or a dual-audio release outranks
+      it when a dub is what was asked for. Releases laev found through its own
+      anime paths carry this already; the option is for a caller holding
+      releases from somewhere else, or ones rebuilt from storage.
 
   A release whose tracks have not been read yet is kept — see `audio_in?/2`,
   which distinguishes "not read" from "read, and not this language", because
@@ -1157,6 +1194,7 @@ defmodule Laev.Sources do
   """
   def rank(sources, opts) when is_list(opts) do
     sources
+    |> marked_anime(Keyword.get(opts, :anime, false))
     |> filter_resolution(Keyword.get(opts, :max_resolution))
     |> filter_audio(Keyword.get(opts, :strict_audio))
     |> Enum.sort_by(&score/1, :desc)
@@ -1203,8 +1241,22 @@ defmodule Laev.Sources do
 
   defp audio_langs(_source), do: []
 
-  @doc false
-  def rank_playable(pairs), do: Enum.sort_by(pairs, fn {source, _stream} -> score(source) end, :desc)
+  defp marked_anime(sources, true), do: Enum.map(sources, &mark_anime/1)
+  defp marked_anime(sources, _false), do: sources
+
+  @doc """
+  Order already-probed `{source, stream}` pairs, best first. Takes `anime:`
+  like `rank/2`.
+  """
+  def rank_playable(pairs, opts \\ []) do
+    anime? = Keyword.get(opts, :anime, false)
+
+    Enum.sort_by(
+      pairs,
+      fn {source, _stream} -> score(if anime?, do: mark_anime(source), else: source) end,
+      :desc
+    )
+  end
 
   defp score(source) do
     tier =
@@ -1249,7 +1301,13 @@ defmodule Laev.Sources do
   @lang_multi 6 * @tier
   @lang_wrong -10_000_000_000_000_000
 
+  # Anime is its own case: a release that says nothing about its audio is the
+  # Japanese original, not English. See `anime_lang_score/1`.
   defp lang_score(source) do
+    if Map.get(source, :anime), do: anime_lang_score(source), else: film_lang_score(source)
+  end
+
+  defp film_lang_score(source) do
     preferred = Laev.Config.lang()
     langs = Map.get(source, :langs) || []
     # Real subtitle tracks (probed on RD). A file you can watch with your
@@ -1286,6 +1344,98 @@ defmodule Laev.Sources do
           nil -> 0
           _ -> @lang_wrong
         end
+    end
+  end
+
+  # The language anime is made in. Donghua and Korean animation are on
+  # MyAnimeList too, and for them this is wrong in name — but it is right in
+  # what it is used for, which is "the audio a release has when it does not say
+  # otherwise, and the one a dub replaces".
+  @original "ja"
+
+  # Half a tier: within a resolution, the original with subtitles you can read
+  # beats one that has not been looked at. Not a whole tier, because an
+  # untagged release almost always ships those subtitles too — the difference
+  # is that this one has been opened and checked.
+  @lang_subs div(@tier, 2)
+
+  # Anime, where the untagged case is the opposite of a film's.
+  #
+  # An untagged film on these indexers is English. An untagged *anime* release
+  # is the Japanese original with subtitles — so reading it as English made a
+  # Japanese-audio release the equal of an "[English Dub]" one, and with
+  # English preferred there was no boost for either, so resolution and seeders
+  # decided. Of the 39 releases for Overgeared S01E06, eight said their audio
+  # in the name and not one of them could outrank the release that said
+  # nothing.
+  #
+  # So the audio is read from whatever is known — the file's own tracks, then
+  # the indexer's list, then the name — and scored against what was asked for:
+  #
+  #   * exactly the language wanted (a dub, or the original to someone who
+  #     wants the original) — the top boost;
+  #   * the language wanted among others (dual-audio, multi) — below that, and
+  #     still above any resolution;
+  #   * the original when something else was wanted — not wrong, just not the
+  #     dub: neutral, or half a tier up if its subtitles have been read and are
+  #     the ones wanted;
+  #   * some third language and nothing else — sunk, as for a film.
+  defp anime_lang_score(source) do
+    preferred = Laev.Config.lang()
+    {claims, multi?} = anime_audio(source)
+
+    cond do
+      claims == [preferred] -> @lang_exact
+      preferred in claims -> @lang_multi
+      multi? -> @lang_multi
+      claims == [@original] and subs_match?(source) -> @lang_subs
+      claims == [@original] -> 0
+      true -> @lang_wrong
+    end
+  end
+
+  # What a release's audio is, and whether it claims to hold several languages.
+  #
+  # Read tracks and an indexer's list are about the audio and are taken as
+  # they are. A name is read only when neither exists, and then a dub tag, a
+  # dual/multi tag and a language tag are each worth more than the silence
+  # that used to be read as English.
+  defp anime_audio(source) do
+    name = Map.get(source, :name) || ""
+
+    case audio_langs(source) do
+      [] ->
+        cond do
+          lang = dub_lang(name) -> {[lang], false}
+          multi_named?(name) -> {[@original, "en"], true}
+          code = detect_lang(name) -> {[code], false}
+          true -> {[@original], false}
+        end
+
+      known ->
+        {known, false}
+    end
+  end
+
+  # Does the name say the file holds more than one audio language? Either by
+  # saying so ("Dual-Audio") or by listing them ("ENG.ITA.JAP", which
+  # `detect_lang/1` already reduces to "multi").
+  defp multi_named?(name) do
+    Regex.match?(@multi_audio, name) or detect_lang(name) == "multi"
+  end
+
+  # The language a release says it is dubbed into. A named one if the name says
+  # which ("ITA Dub"), and otherwise English: a bare "Dub" or "[Dubbed]" on the
+  # trackers laev queries is the English dub — that is what Yameii, AnoZu and
+  # ToonsHub publish. Nil for a dual-audio release that also says "dub", so it
+  # is read as the dual-audio release it is.
+  defp dub_lang(name) do
+    if Regex.match?(@dub, name) do
+      case detect_lang(name) do
+        nil -> "en"
+        "multi" -> nil
+        code -> code
+      end
     end
   end
 

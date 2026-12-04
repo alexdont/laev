@@ -5,7 +5,7 @@ Earlier releases are described in full at
 
 ## 0.1.57
 
-**Three from roki, and the first of them was losing watch history.**
+**Four from roki, and the first of them was losing watch history.**
 
 ### A half-written file could become the newest truth
 
@@ -92,6 +92,49 @@ it is no evidence of holding that season, and the cost of keeping it is silent,
 since every season's files are numbered from one. And if holding releases to a
 season would leave nothing at all, the season is what gets dropped instead: a
 guess must not turn a found episode into "no sources".
+
+### An untagged anime release is not an English one
+
+An account with `LAEV_LANG=en`, asking for the dub, played *Overgeared* S01E06
+in Japanese. Of the 39 releases for that episode eight said their audio in the
+name — `[English Dub]`, `Dual-Audio`, `MULTi`, `ENG.ITA.JAP` — and not one of
+them could outrank the release that said nothing, so resolution and seeders
+decided.
+
+Ranking read every untagged release as English. For a film on these indexers
+that is true. For anime it is the opposite: an untagged release is the Japanese
+original with subtitles, so "says nothing" was being scored as "says English",
+an `[English Dub]` release had nothing to beat, and with English preferred
+there was no language boost at all to tell them apart.
+
+Anime is now its own case. The audio is read from the file's own tracks, then
+the indexer's list, then the name, and scored against what was asked for:
+
+* exactly the language wanted — a dub, or the original to somebody who wants
+  the original — takes the top boost;
+* the language wanted among others (dual-audio, multi) comes below that, and
+  both still outrank any resolution: somebody who asked for the dub wants the
+  dub, not the sharpest file without it;
+* the original when something else was wanted is not wrong, just not the dub —
+  neutral, or half a tier up when its subtitles have been read and are the ones
+  wanted;
+* a third language on its own sinks, as it does for a film.
+
+`LAEV_LANG=ja` is the mirror of this and now works properly: an untagged
+release *is* the original, so it ranks first instead of being read as English,
+and a dub-only release sinks.
+
+The mark saying a release is anime travels on the release itself — nyaa is an
+anime tracker, and Torrentio's anime paths are keyed by a Kitsu id — so it
+reaches ranking, the picker and the post-probe ordering without a caller having
+to carry it. `rank/2` and `rank_playable/2` also take `anime: true` for a
+caller holding releases from somewhere else.
+
+Two things the release-name reading got wrong on the way, films included:
+`Dual-Audio`, `DUAL` and `MULTi` were read but `DualAudio` was not, and
+`Multi-Subs` — which says the audio is *one* language — was read as multi
+audio, so for anyone who had set a language a subtitled release ranked as
+though it held a dub.
 
 ## 0.1.56
 
