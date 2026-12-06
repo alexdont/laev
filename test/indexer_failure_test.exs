@@ -50,6 +50,16 @@ defmodule Laev.IndexerFailureTest do
                Sources.outcome([{:ok, [release("a")]}], [], 2, false)
     end
 
+    test "nothing yet while sites are still answering is not nothing at all" do
+      # A caller that set a deadline will ask again; "no sources" would be a
+      # verdict on a search that has not finished. With a six-second budget and
+      # a slow tracker this was the whole answer roki got.
+      assert {:ok, [], late: 3, failed: []} = Sources.outcome([], [], 3, false)
+
+      assert {:ok, [], late: 2, failed: [{:nyaa, 504}]} =
+               Sources.outcome([], [{:error, {:nyaa, 504}}], 2, false)
+    end
+
     test "the merge still dedups and orders" do
       big = %{release("big") | size: 9_000}
       small = release("small")
@@ -92,6 +102,35 @@ defmodule Laev.IndexerFailureTest do
       {oks, errors, late} = Sources.collect([slow, slow], 100, :fail)
 
       assert Sources.outcome(oks, errors, late, false) == {:error, :no_answer}
+    end
+  end
+
+  describe "a caller's own budget" do
+    test "the anime path stops waiting for Torrentio when the budget is up" do
+      # Torrentio runs beside the text search, so a budget that did not cover
+      # it would mean nothing. Roki asked for six seconds and waited 30.
+      slow = Task.async(fn -> Process.sleep(10_000) end)
+
+      {elapsed, answer} = :timer.tc(fn -> Sources.await_torrentio(slow, 80) end, :millisecond)
+
+      assert answer == {[], [:no_answer]}
+      assert elapsed < 500, "waited #{elapsed} ms on a budget of 80"
+
+      Task.shutdown(slow, :brutal_kill)
+    end
+
+    test "and waits for it when there is no budget" do
+      quick = Task.async(fn -> {[:a_release], []} end)
+
+      assert Sources.await_torrentio(quick, nil) == {[:a_release], []}
+    end
+
+    test "a budget reaches the indexers, where it is counted rather than failed" do
+      # `unanswered_mode/1` is what makes the difference: with a deadline an
+      # indexer that has not answered is a straggler to ask about again, not a
+      # failure. Nil means the search is the last word, so it is a failure.
+      assert Sources.unanswered_mode(6_000) == :count
+      assert Sources.unanswered_mode(nil) == :fail
     end
   end
 

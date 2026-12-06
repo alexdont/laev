@@ -5,7 +5,62 @@ Earlier releases are described in full at
 
 ## 0.1.59
 
-**laev was taking its host's logger with it.**
+**laev was taking its host's logger with it — and a probe's answer could sit
+unnoticed for two and a half seconds.**
+
+### A winner had to wait for the clock
+
+`Laev.Hedge.run/3` races probes, starting another beside the first when it is
+slow. It waited with `Task.yield_many(flight, delay)`, which returns early only
+when *every* probe in flight has answered — so once a companion was in the air,
+the release that was going to play was noticed at the next 2.5-second boundary
+rather than when it answered. roki measured it over 73 plays: half a second at
+p75, 1.2 s at p90, 2.4 s at worst, on every play that hedged.
+
+The race waits on messages now, so a winner ends it the instant it answers and
+a companion still starts exactly `delay_ms` after the launch before it. A
+failure frees its slot at once instead of waiting out a window meant for a
+probe that is no longer running. With the old loop the test for this comes in
+at 601 ms; it is now ~300 ms, which is the companion's launch and nothing else.
+
+Two things worth knowing about the shape of that:
+
+* Each probe reports under a tag belonging to its own race, and the race waits
+  for that and nothing else. The process it waits in is the caller's, which has
+  its own tasks in flight — laev fetches subtitles beside the probing — and a
+  receive on a bare `{ref, result}` would have swallowed their replies.
+* The pick can differ in one window: where a companion succeeds while a
+  better-ranked probe is still running, the companion now wins rather than
+  being beaten by a leader that answers a moment later. That is the trade the
+  module already documented — a good answer now against a marginally better one
+  later — applied as soon as there is an answer rather than at the next tick.
+
+### A caller's budget reaches the anime search
+
+`search/2` has always taken `backend_timeout:` and `collect/3` has always
+honoured it, but `anime_episode_search/3` never passed it on — so a caller
+asking for six seconds got however long Nyaa felt like, which roki measured at
+17.1 s and 30.0 s on two titles. It takes the option now, hands it to all three
+text queries, and bounds the Torrentio call beside them, since a budget that
+did not cover it would mean nothing.
+
+Related: nothing found while indexers are *still answering* is no longer
+reported as `{:error, :no_sources}`. A caller that set a deadline is going to
+ask again, so what is in hand comes back with the straggler count and anything
+that failed — the same distinction 0.1.58 drew between an empty shelf and a
+site that did not answer.
+
+### Could this release carry the dub?
+
+`Laev.Sources.maybe_audio_in?/2` is public: `true` when the audio is known to
+carry a language, `false` when it is known not to — a file that has been opened
+is not overruled by its own name — and otherwise whether the name leaves it
+open ("[English Dub]", "Dual-Audio", "MULTi", "ENG.ITA.JAP"). An untagged anime
+release is the Japanese original, so for a dub that is `false`, which is the
+useful part: it is what tells a caller that probing more of the same list cannot
+find one. roki was carrying a copy of laev's own regexes to work that out.
+
+### laev was taking its host's logger with it
 
 `Laev.Log.install/0` removes every log handler there is and every primary
 filter. That is right for the terminal app — a stray line scrolls a picker out

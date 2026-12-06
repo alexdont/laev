@@ -64,10 +64,30 @@ defmodule Laev.Hedge do
       notify: Keyword.get(opts, :notify, fn _event -> :ok end),
       delay: Keyword.get(opts, :delay_ms, @delay_ms),
       max_parallel: Keyword.get(opts, :max_parallel, @max_parallel),
-      probe: probe
+      probe: probe,
+      # Every probe reports under this, so the race can wait on its own
+      # messages and nothing else. The caller's process has other tasks in
+      # flight — the subtitle fetch, for one — and receiving a bare
+      # `{ref, result}` would swallow their replies and hang whoever was
+      # waiting for them.
+      tag: make_ref(),
+      owner: self()
     }
 
-    race(Enum.with_index(candidates), [], [], state)
+    outcome = race(Enum.with_index(candidates), [], [], state)
+    flush(state.tag)
+    outcome
+  end
+
+  # A probe that was abandoned may have answered on its way out. Its message is
+  # addressed to a race that is over, so it goes rather than sitting in the
+  # caller's mailbox for the rest of the run.
+  defp flush(tag) do
+    receive do
+      {:laev_hedge, ^tag, _index, _outcome} -> flush(tag)
+    after
+      0 -> :ok
+    end
   end
 
   # Nothing left to try and nothing still trying.
@@ -78,35 +98,65 @@ defmodule Laev.Hedge do
     # Always something in the air: the best candidate not yet tried goes first.
     {queue, flight} = launch(queue, flight, state)
 
-    answers = Task.yield_many(Enum.map(flight, &elem(&1, 2)), state.delay)
-    {done, waiting} = Enum.split_with(answers, fn {_task, answer} -> answer != nil end)
+    if flight == [] do
+      {:error, :all_failed, %{failed: Enum.reverse(failed), untried: untried(queue, [])}}
+    else
+      # The next companion goes `delay` after the one just launched. With
+      # nothing left to launch there is nothing to wake up for, and waiting on
+      # a timer we would have no use for is how a probe's answer went unnoticed
+      # for up to the whole delay.
+      until = if room?(queue, flight, state), do: deadline(state.delay), else: :infinity
 
-    finished =
-      for {task, answer} <- done,
-          {index, candidate, ^task} <- flight,
-          do: {index, candidate, unwrap(answer)}
-
-    still = for {task, nil} <- waiting, {index, candidate, ^task} <- flight, do: {index, candidate, task}
-
-    case winner(finished) do
-      {_index, candidate, result} ->
-        # A probe already in flight will finish wherever it is running whatever
-        # this process does, so there is nothing to gain by waiting for it.
-        for {_i, _c, task} <- still, do: Task.shutdown(task, :brutal_kill)
-
-        {:ok, result, candidate,
-         %{failed: Enum.reverse(failures(finished) ++ failed), untried: untried(queue, still)}}
-
-      nil ->
-        failed =
-          Enum.reduce(failures(finished), failed, fn {candidate, reason} = failure, acc ->
-            state.notify.({:failed, candidate, reason})
-            [failure | acc]
-          end)
-
-        race(queue, still, failed, state)
+      wait(queue, flight, failed, state, until)
     end
   end
+
+  # Waiting for whichever happens first: a probe answering, or the moment to
+  # start another beside it.
+  defp wait(queue, flight, failed, state, until) do
+    tag = state.tag
+
+    receive do
+      {:laev_hedge, ^tag, index, outcome} ->
+        answered(queue, flight, failed, state, index, outcome)
+    after
+      left(until) -> race(queue, flight, failed, state)
+    end
+  end
+
+  defp answered(queue, flight, failed, state, index, outcome) do
+    {[{^index, candidate, task}], rest} =
+      Enum.split_with(flight, fn {i, _candidate, _task} -> i == index end)
+
+    # It has answered, so there is nothing to shut down — just stop watching it.
+    Task.shutdown(task, :brutal_kill)
+
+    case outcome do
+      {:ok, result} ->
+        # The best-ranked of what has answered is this one: anything better
+        # ranked that had already answered would have ended the race then, and
+        # anything better ranked still running is what the delay was for. A
+        # good answer now beats a marginally better one later.
+        for {_i, _c, other} <- rest, do: Task.shutdown(other, :brutal_kill)
+
+        {:ok, result, candidate,
+         %{failed: Enum.reverse(failed), untried: untried(queue, rest)}}
+
+      {:error, reason} ->
+        state.notify.({:failed, candidate, reason})
+
+        # A slot has come free, so the next candidate starts now rather than
+        # waiting out a delay meant for a probe that is no longer running.
+        race(queue, rest, [{candidate, reason} | failed], state)
+    end
+  end
+
+  defp room?(queue, flight, state), do: queue != [] and length(flight) < state.max_parallel
+
+  defp deadline(delay), do: System.monotonic_time(:millisecond) + delay
+
+  defp left(:infinity), do: :infinity
+  defp left(until), do: max(until - System.monotonic_time(:millisecond), 0)
 
   defp launch(queue, flight, state) do
     cond do
@@ -130,39 +180,36 @@ defmodule Laev.Hedge do
   # the task is linked to the caller, so without this one bad candidate would
   # take the whole play with it.
   defp start(index, candidate, state) do
-    probe = state.probe
+    %{probe: probe, tag: tag, owner: owner} = state
 
     task =
       Laev.Scope.async(fn ->
-        try do
-          probe.(candidate)
-        rescue
-          error -> {:error, {:probe_crashed, error}}
-        catch
-          kind, value -> {:error, {:probe_crashed, {kind, value}}}
-        end
+        outcome =
+          try do
+            probe.(candidate)
+          rescue
+            error -> {:error, {:probe_crashed, error}}
+          catch
+            kind, value -> {:error, {:probe_crashed, {kind, value}}}
+          end
+
+        # Reported rather than returned, so the race can wait on exactly its
+        # own answers. The task's own reply still arrives and is ignored —
+        # `Task.shutdown/2` collects it.
+        send(owner, {:laev_hedge, tag, index, normalise(outcome)})
+        outcome
       end)
 
     {index, candidate, task}
   end
 
-  defp unwrap({:ok, result}), do: result
-  defp unwrap({:exit, reason}), do: {:error, {:probe_crashed, reason}}
-
-  # The best-ranked of whatever has actually answered — not the first to answer.
-  defp winner(finished) do
-    finished
-    |> Enum.filter(fn {_index, _candidate, result} -> match?({:ok, _}, result) end)
-    |> Enum.min_by(fn {index, _candidate, _result} -> index end, fn -> nil end)
-    |> case do
-      {index, candidate, {:ok, result}} -> {index, candidate, result}
-      _ -> nil
-    end
-  end
-
-  defp failures(finished) do
-    for {_index, candidate, {:error, reason}} <- finished, do: {candidate, reason}
-  end
+  # A probe is documented as returning {:ok, result} | {:error, reason}. One
+  # that returns something else is that candidate failing, not a reason to
+  # crash the play — the same judgement `start/3` already makes about a probe
+  # that raises.
+  defp normalise({:ok, _result} = ok), do: ok
+  defp normalise({:error, _reason} = error), do: error
+  defp normalise(other), do: {:error, {:probe_returned, other}}
 
   # What was never asked: the queue, and whatever was abandoned mid-flight,
   # back in rank order so a caller can carry on down the list.

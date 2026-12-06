@@ -184,9 +184,14 @@ defmodule Laev.Sources do
       |> Enum.uniq_by(& &1.hash)
 
     cond do
+      # Someone is still answering. Whatever is in hand is the answer for now,
+      # with the count and anything that failed beside it — a caller that set
+      # its own deadline is going to ask again, and "no sources" would be a
+      # verdict on a search that has not finished.
+      late > 0 -> {:ok, merged, late: late, failed: Enum.map(errors, &reason/1)}
       oks == [] -> Enum.at(errors, 0, {:error, :no_sources})
       merged == [] and errors != [] -> Enum.at(errors, 0)
-      report? or late > 0 -> {:ok, merged, late: late, failed: Enum.map(errors, &reason/1)}
+      report? -> {:ok, merged, late: 0, failed: Enum.map(errors, &reason/1)}
       true -> {:ok, merged}
     end
   end
@@ -305,6 +310,13 @@ defmodule Laev.Sources do
   "something broke", with nothing to tell them apart.
   """
   def anime_episode_search(title, episode, opts \\ []) do
+    # How long the whole round of indexers may take. `search/2` has always
+    # taken this and `collect/3` has always honoured it, but the anime path
+    # never passed it on — so a caller asking for six seconds got however long
+    # Nyaa felt like, which roki measured at 17.1 s and 30.0 s on two titles.
+    # Nil is "wait for them", which is what the terminal wants.
+    budget = Keyword.get(opts, :backend_timeout)
+
     # Torrentio by Kitsu id runs alongside the Nyaa text search — it's the only
     # anime path that reaches the big public/Russian trackers, and since
     # AnimeTosho shut down it is also the only one keyed by an id rather than by
@@ -319,13 +331,13 @@ defmodule Laev.Sources do
       end)
 
     {base, scope, failed} =
-      case text_episode_search(title, episode) do
+      case text_episode_search(title, episode, budget) do
         {:ok, sources, scope, failed} -> {sources, scope, failed}
         {:error, reason} -> {[], :episode, [reason]}
         _ -> {[], :episode, []}
       end
 
-    {tor, tor_failed} = Task.await(torrentio, 25_000)
+    {tor, tor_failed} = await_torrentio(torrentio, budget)
 
     # The season to hold releases to: the caller's when it knows (TMDB's, when
     # that season is this entry), else what the entry's own title says.
@@ -510,12 +522,14 @@ defmodule Laev.Sources do
   # Nothing is truncated here: the caller filters out the wrong episodes and
   # caps the result, and trimming first would spend those slots on releases
   # about to be discarded (the series query returns every episode of the show).
-  defp text_episode_search(title, episode) do
+  defp text_episode_search(title, episode, budget) do
+    opts = [backend: :anime, report: true] ++ if(budget, do: [backend_timeout: budget], else: [])
+
     answers =
       [
-        fn -> search(anime_episode_query(title, episode), backend: :anime, report: true) end,
-        fn -> search(anime_sxe_query(title, episode), backend: :anime, report: true) end,
-        fn -> search(anime_movie_query(title), backend: :anime, report: true) end
+        fn -> search(anime_episode_query(title, episode), opts) end,
+        fn -> search(anime_sxe_query(title, episode), opts) end,
+        fn -> search(anime_movie_query(title), opts) end
       ]
       |> Enum.map(&Task.async/1)
       |> Task.await_many(30_000)
@@ -541,6 +555,20 @@ defmodule Laev.Sources do
           end
 
         {:ok, merged, scope, failed}
+    end
+  end
+
+  # Torrentio runs beside the text search, so a budget has to cover it too or
+  # the option would mean nothing. A task past its time is left running, not
+  # killed: the request is already in flight and the next search finds its
+  # answer cached — the same bargain `collect/3` makes.
+  @doc false
+  def await_torrentio(task, nil), do: Task.await(task, 25_000)
+
+  def await_torrentio(task, budget) when is_integer(budget) do
+    case Task.yield(task, budget) do
+      {:ok, answer} -> answer
+      _ -> {[], [:no_answer]}
     end
   end
 
@@ -1368,6 +1396,47 @@ defmodule Laev.Sources do
   end
 
   def audio_in?(_source, _lang), do: nil
+
+  @doc """
+  *Could* this release carry audio in `lang`?
+
+  `audio_in?/2` answers from what is known — the file's tracks, the indexer's
+  list — and says `nil` when nothing is. That third answer is the one worth
+  reading for anime, where the name very often says what the indexer did not:
+  "[English Dub]", "Dual-Audio", "MULTi", a list like "ENG.ITA.JAP".
+
+  So: `true` when the audio is known to carry it, `false` when the audio is
+  known not to — the name cannot overrule a file that has been opened — and
+  otherwise whether the name leaves it open. An untagged anime release is the
+  Japanese original, so for a dub that is `false`, which is the point: it is
+  what tells a caller that probing more of the same list cannot find one.
+  Before this, roki carried a copy of laev's `@multi_audio` and `@dub` regexes
+  to work that out.
+
+      iex> Laev.Sources.maybe_audio_in?(%{name: "[Yameii] Show - S01E06 [English Dub]"}, "en")
+      true
+
+      iex> Laev.Sources.maybe_audio_in?(%{name: "[Group] Show - 06 (1080p)"}, "en")
+      false
+  """
+  @spec maybe_audio_in?(map(), String.t()) :: boolean()
+  def maybe_audio_in?(source, lang) when is_binary(lang) do
+    wanted = Laev.Config.normalise_lang(lang)
+
+    case audio_in?(source, wanted) do
+      true ->
+        true
+
+      false ->
+        false
+
+      nil ->
+        {claims, multi?} = anime_audio(source)
+        multi? or wanted in claims
+    end
+  end
+
+  def maybe_audio_in?(_source, _lang), do: false
 
   # The languages of a release's audio, normalised. `tracks` is what a probe of
   # the file itself found; `langs` is what the indexer claimed, which is about

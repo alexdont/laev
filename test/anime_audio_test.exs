@@ -210,6 +210,53 @@ defmodule Laev.AnimeAudioTest do
     end
   end
 
+  describe "could this release carry the dub at all" do
+    setup do
+      Application.put_env(:laev, :lang, "en")
+      :ok
+    end
+
+    # What roki needs to stop probing: when nothing left on the list could be
+    # a dub, another round cannot find one. It was carrying a copy of laev's
+    # @multi_audio and @dub regexes to work this out.
+    test "a name that says so, when nothing else is known" do
+      assert Sources.maybe_audio_in?(source(@dub_1080), "en")
+      assert Sources.maybe_audio_in?(source(@dual), "en")
+      assert Sources.maybe_audio_in?(source(@multi), "en")
+      assert Sources.maybe_audio_in?(source(@named_langs), "en")
+    end
+
+    test "an untagged release could not — it is the original" do
+      refute Sources.maybe_audio_in?(source(@untagged), "en")
+      assert Sources.maybe_audio_in?(source(@untagged), "ja")
+    end
+
+    test "a file that has been opened overrules its own name" do
+      lying = source(@dub_1080, %{tracks: %{audio: [%{lang: "ja"}]}})
+
+      refute Sources.maybe_audio_in?(lying, "en"),
+             "the probe opened the file; the name does not get a second vote"
+
+      honest = source(@untagged, %{tracks: %{audio: [%{lang: "en"}, %{lang: "ja"}]}})
+      assert Sources.maybe_audio_in?(honest, "en")
+    end
+
+    test "the indexer's own list counts too" do
+      assert Sources.maybe_audio_in?(source(@untagged, %{langs: ["ja", "en"]}), "en")
+      refute Sources.maybe_audio_in?(source(@dub_1080, %{langs: ["ja"]}), "en")
+    end
+
+    test "a language spelled any of its ways" do
+      assert Sources.maybe_audio_in?(source(@dub_1080), "English")
+      assert Sources.maybe_audio_in?(source(@dub_1080), "eng")
+    end
+
+    test "nonsense is not a language" do
+      refute Sources.maybe_audio_in?(source(@dub_1080), nil)
+      refute Sources.maybe_audio_in?(%{}, "en")
+    end
+  end
+
   describe "a caller that knows better" do
     test "rank/2 can say these are anime" do
       Application.put_env(:laev, :lang, "en")
