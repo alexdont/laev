@@ -108,6 +108,10 @@ defmodule Laev.Sources do
   which site was missing from a short list rather than leaving it unexplained.
   Without it the shape is unchanged. Either way, finding nothing while a site
   failed is reported as that failure — see `outcome/4`.
+
+  With `early_ms: ms` the answer comes back as soon as that window is up with
+  whatever has arrived, and `on_late:` receives what the slower sites send
+  afterwards — see `early_round/3`.
   """
   def search(query, opts \\ []) do
     indexers =
@@ -123,7 +127,7 @@ defmodule Laev.Sources do
     # big coverage boost for movies/TV — added when `opts[:torrentio]` is given.
     indexers = indexers ++ torznab_indexer(query) ++ torrentio_indexer(opts)
 
-    merge_search(indexers, Keyword.take(opts, [:backend_timeout, :report]))
+    merge_search(indexers, Keyword.take(opts, [:backend_timeout, :report, :early_ms, :on_late]))
   end
 
   @doc "True when a Jackett/Prowlarr Torznab endpoint is configured."
@@ -148,9 +152,155 @@ defmodule Laev.Sources do
   # only error if every indexer failed. More distinct hashes = better odds one
   # is cached & un-DMCA'd on Real-Debrid.
   defp merge_search(indexers, opts) do
-    {oks, errors, late} = gather(indexers, Keyword.get(opts, :backend_timeout))
+    {oks, errors, late} =
+      case Keyword.get(opts, :early_ms) do
+        nil -> gather(indexers, Keyword.get(opts, :backend_timeout))
+        early_ms when is_integer(early_ms) -> early_round(indexers, early_ms, opts)
+      end
 
     outcome(oks, errors, late, Keyword.get(opts, :report, false))
+  end
+
+  # How long to wait for a coordinator's one message once its window is up. It
+  # has nothing left to do but send it, so waiting longer would not help.
+  @coordinator_grace_ms 2_000
+  # A late answer is already seconds old; a quarter of a second to notice it is
+  # nothing, and it keeps the coordinator from spinning.
+  @late_poll_ms 250
+
+  @doc """
+  Answer with whatever the indexers have within `early_ms`, and keep
+  collecting.
+
+  A search is as slow as its slowest site. Measured on one server: for a title
+  Nyaa was slow on, "found" came 17.1 s after Play while everything after the
+  search took 2.5 s — the search was 85% of the wait, and the releases that
+  would have played were in hand after one second.
+
+  So the caller gets what has arrived, with `late:` saying how many sites are
+  still answering, and each later answer goes to `on_late` — refined the same
+  way the early ones were, and with anything the caller has already seen left
+  out. Without `on_late` the stragglers are simply not waited for: their
+  requests are in flight, so the next search finds the answers cached.
+
+  `on_late` is called in a process of laev's own, so it should send a message
+  rather than block; a callback that raises is dropped rather than taken as a
+  reason to stop collecting.
+  """
+  def early_round(indexers, early_ms, opts \\ []) do
+    caller = self()
+    tag = make_ref()
+    on_late = Keyword.get(opts, :on_late)
+    refine = Keyword.get(opts, :refine, &default_refine/1)
+    budget = Keyword.get(opts, :backend_timeout) || @gather_ms
+    mode = Keyword.get(opts, :unanswered, :count)
+
+    # Spawned rather than a task of the caller's: it goes on working after the
+    # caller has its answer, and it must not leave a reply in a mailbox nobody
+    # is reading any more.
+    Laev.Scope.spawn(fn ->
+      tasks = Enum.map(indexers, &Task.async(safely(&1)))
+
+      {done, pending} =
+        tasks
+        |> Task.yield_many(early_ms)
+        |> Enum.split_with(fn {_task, answer} -> answer != nil end)
+
+      {oks, errors} =
+        done
+        |> Enum.map(fn {_task, answer} -> answered_with(answer) end)
+        |> Enum.split_with(&match?({:ok, _}, &1))
+
+      pending = for {task, nil} <- pending, do: task
+
+      send(caller, {:laev_early, tag, oks, errors, late_count(pending, mode)})
+
+      if on_late && pending != [] do
+        seen = MapSet.new(for {:ok, list} <- oks, release <- list, do: release.hash)
+        watch_late(pending, on_late, refine, seen, budget - early_ms)
+      end
+    end)
+
+    receive do
+      {:laev_early, ^tag, oks, errors, late} -> {oks, errors, late}
+    after
+      early_ms + @coordinator_grace_ms -> {[], [{:error, :no_answer}], 0}
+    end
+  end
+
+  # Unanswered: stragglers to ask about again, or — where the caller set no
+  # early window of its own — the last word on the search. See
+  # `unanswered_mode/1`.
+  defp late_count(pending, :count), do: length(pending)
+  defp late_count(_pending, :fail), do: 0
+
+  # An indexer that raises is that site failing, not the search coming down.
+  # Its task is linked to whoever is collecting, so without this one bad
+  # response — a parse that trips over a malformed feed, say — would take the
+  # whole play with it. `Laev.Hedge` makes the same bargain for a probe.
+  defp safely(indexer) do
+    fn ->
+      try do
+        indexer.()
+      rescue
+        error -> {:error, {:indexer_crashed, error}}
+      catch
+        kind, value -> {:error, {:indexer_crashed, {kind, value}}}
+      end
+    end
+  end
+
+  defp answered_with({:ok, {:ok, _list} = ok}), do: ok
+  defp answered_with({:ok, {:error, reason}}), do: {:error, reason}
+  defp answered_with({:ok, other}), do: {:error, {:indexer_returned, other}}
+  defp answered_with({:exit, reason}), do: {:error, {:indexer_crashed, reason}}
+  defp answered_with(_other), do: {:error, :no_answer}
+
+  defp default_refine(releases) do
+    releases |> Enum.sort_by(&score/1, :desc) |> Enum.uniq_by(& &1.hash)
+  end
+
+  defp watch_late([], _on_late, _refine, _seen, _left), do: :ok
+  defp watch_late(_tasks, _on_late, _refine, _seen, left) when left <= 0, do: :ok
+
+  defp watch_late(tasks, on_late, refine, seen, left) do
+    slice = min(left, @late_poll_ms)
+
+    {done, pending} =
+      tasks
+      |> Task.yield_many(slice)
+      |> Enum.split_with(fn {_task, answer} -> answer != nil end)
+
+    arrived =
+      for {_task, answer} <- done,
+          {:ok, list} <- [answered_with(answer)],
+          release <- list,
+          not MapSet.member?(seen, release.hash),
+          do: release
+
+    seen =
+      case arrived do
+        [] ->
+          seen
+
+        _ ->
+          hand_over(on_late, refine, arrived)
+          Enum.reduce(arrived, seen, &MapSet.put(&2, &1.hash))
+      end
+
+    watch_late(for({task, nil} <- pending, do: task), on_late, refine, seen, left - slice)
+  end
+
+  # A caller's callback is the caller's business, including when it raises.
+  defp hand_over(on_late, refine, releases) do
+    case refine.(releases) do
+      [] -> :ok
+      kept -> on_late.(kept)
+    end
+  rescue
+    _ -> :ok
+  catch
+    _kind, _value -> :ok
   end
 
   @doc """
@@ -242,7 +392,7 @@ defmodule Laev.Sources do
   # the search down — cannot be asserted over HTTP.
   @doc false
   def collect(indexers, waiting_ms, unanswered) do
-    tasks = Enum.map(indexers, &Task.async/1)
+    tasks = Enum.map(indexers, &Task.async(safely(&1)))
     answers = Task.yield_many(tasks, waiting_ms)
 
     {done, late} =
@@ -310,52 +460,82 @@ defmodule Laev.Sources do
   "something broke", with nothing to tell them apart.
   """
   def anime_episode_search(title, episode, opts \\ []) do
-    # How long the whole round of indexers may take. `search/2` has always
-    # taken this and `collect/3` has always honoured it, but the anime path
-    # never passed it on — so a caller asking for six seconds got however long
-    # Nyaa felt like, which roki measured at 17.1 s and 30.0 s on two titles.
-    # Nil is "wait for them", which is what the terminal wants.
+    # How long the whole round of indexers may take, and how much of it the
+    # caller is willing to wait before it gets an answer. `search/2` has always
+    # taken `backend_timeout` and `collect/3` has always honoured it, but this
+    # path never passed it on — so a caller asking for six seconds got however
+    # long Nyaa felt like, which roki measured at 17.1 s and 30.0 s on two
+    # titles. Nil is "wait for them", which is what the terminal wants.
     budget = Keyword.get(opts, :backend_timeout)
-
-    # Torrentio by Kitsu id runs alongside the Nyaa text search — it's the only
-    # anime path that reaches the big public/Russian trackers, and since
-    # AnimeTosho shut down it is also the only one keyed by an id rather than by
-    # a title. See `search/2` for why there is no second id-keyed source.
-    torrentio =
-      Laev.Scope.async(fn ->
-        case torrentio_anime(Keyword.get(opts, :kitsu_id), episode) do
-          {:ok, list} -> {list, []}
-          {:error, reason} -> {[], [reason]}
-          _ -> {[], []}
-        end
-      end)
-
-    {base, scope, failed} =
-      case text_episode_search(title, episode, budget) do
-        {:ok, sources, scope, failed} -> {sources, scope, failed}
-        {:error, reason} -> {[], :episode, [reason]}
-        _ -> {[], :episode, []}
-      end
-
-    {tor, tor_failed} = await_torrentio(torrentio, budget)
+    early_ms = Keyword.get(opts, :early_ms)
 
     # The season to hold releases to: the caller's when it knows (TMDB's, when
     # that season is this entry), else what the entry's own title says.
     wanted = Keyword.get(opts, :season) || wanted_season(Keyword.get(opts, :search_title))
 
-    sources =
-      (tor ++ base)
-      |> Enum.filter(&episode_ok?(&1.name, episode))
-      |> for_season(wanted)
-      |> Enum.sort_by(&score/1, :desc)
-      |> Enum.uniq_by(& &1.hash)
-      |> Enum.take(40)
+    # Everything an episode is looked for with, as one round: Torrentio by
+    # Kitsu id — the only anime path that reaches the big public and Russian
+    # trackers, and since AnimeTosho shut down the only one keyed by an id
+    # rather than a title — beside the three text queries.
+    #
+    # One round rather than a task and a three-way merge, because the whole
+    # question here is which of them has answered yet.
+    indexers = [
+      fn -> torrentio_anime(Keyword.get(opts, :kitsu_id), episode) end,
+      fn -> search(anime_episode_query(title, episode), backend: :anime) end,
+      fn -> search(anime_sxe_query(title, episode), backend: :anime) end,
+      fn -> search(anime_movie_query(title), backend: :anime) end
+    ]
 
-    reported = Enum.uniq(failed ++ tor_failed)
+    refine = fn releases -> keep_for(releases, episode, wanted) end
 
+    {oks, errors, late} =
+      early_round(indexers, early_ms || budget || @gather_ms,
+        backend_timeout: budget,
+        on_late: Keyword.get(opts, :on_late),
+        refine: refine,
+        unanswered: if(early_ms, do: :count, else: :fail)
+      )
+
+    sources = refine.(for {:ok, list} <- oks, release <- list, do: release)
+
+    report = [late: late, failed: Enum.map(errors, &reason/1)]
+
+    # Always an answer, never an error: this has only ever returned `{:ok, …}`
+    # and both callers match on it. A site that failed is in `failed:` instead
+    # — the terminal says so above the list, and roki draws it on the page.
     if Keyword.get(opts, :report, false),
-      do: {:ok, sources, scope, failed: reported},
-      else: {:ok, sources, scope}
+      do: {:ok, sources, scope_of(sources), report},
+      else: {:ok, sources, scope_of(sources)}
+  end
+
+  # The releases worth offering for this episode of this season, best first.
+  # Applied to the early answer and to every late arrival alike, so a release
+  # that reaches a caller through the back door has passed the same tests.
+  defp keep_for(releases, episode, wanted) do
+    releases
+    |> Enum.filter(&episode_ok?(&1.name, episode))
+    |> for_season(wanted)
+    |> Enum.sort_by(&score/1, :desc)
+    |> Enum.uniq_by(& &1.hash)
+    |> Enum.take(40)
+  end
+
+  @doc """
+  Whether what came back is per-episode releases, whole-series packs, or both.
+
+  Read off the releases themselves rather than from which query found them:
+  the same answer, and it survives a late arrival, which the query it came
+  from does not.
+  """
+  def scope_of(releases) do
+    {packs, singles} = Enum.split_with(releases, &batch?(&1.name))
+
+    cond do
+      packs == [] -> :episode
+      singles == [] -> :series
+      true -> :mixed
+    end
   end
 
   # Reject releases that clearly belong to a different single episode than the
@@ -517,46 +697,6 @@ defmodule Laev.Sources do
     Regex.match?(~r/\bs\d{1,2}e\d{1,3}\b|\be\d{1,3}\b|(?:^|[\s_\-\[])\d{1,3}(?:$|[\s_\-\]v])/i, name)
   end
 
-  # Both episode spellings plus the whole-series query, run together — three
-  # concurrent searches are quicker than the two sequential ones this replaces.
-  # Nothing is truncated here: the caller filters out the wrong episodes and
-  # caps the result, and trimming first would spend those slots on releases
-  # about to be discarded (the series query returns every episode of the show).
-  defp text_episode_search(title, episode, budget) do
-    opts = [backend: :anime, report: true] ++ if(budget, do: [backend_timeout: budget], else: [])
-
-    answers =
-      [
-        fn -> search(anime_episode_query(title, episode), opts) end,
-        fn -> search(anime_sxe_query(title, episode), opts) end,
-        fn -> search(anime_movie_query(title), opts) end
-      ]
-      |> Enum.map(&Task.async/1)
-      |> Task.await_many(30_000)
-
-    [by_number, by_sxe, by_series] = answers
-
-    ep = results(by_number) ++ results(by_sxe)
-    series = results(by_series)
-    failed = Enum.uniq(failed_in(answers))
-
-    cond do
-      ep == [] and series == [] ->
-        Enum.find(answers, &match?({:error, _}, &1)) || {:ok, [], :episode, failed}
-
-      true ->
-        merged = (ep ++ series) |> Enum.uniq_by(& &1.hash)
-
-        scope =
-          cond do
-            ep == [] -> :series
-            series == [] -> :episode
-            true -> :mixed
-          end
-
-        {:ok, merged, scope, failed}
-    end
-  end
 
   # Torrentio runs beside the text search, so a budget has to cover it too or
   # the option would mean nothing. A task past its time is left running, not
@@ -570,18 +710,6 @@ defmodule Laev.Sources do
       {:ok, answer} -> answer
       _ -> {[], [:no_answer]}
     end
-  end
-
-  defp results({:ok, list}), do: list
-  defp results({:ok, list, _report}), do: list
-  defp results(_), do: []
-
-  defp failed_in(answers) do
-    Enum.flat_map(answers, fn
-      {:ok, _list, report} -> Keyword.get(report, :failed, [])
-      {:error, reason} -> [reason]
-      _ -> []
-    end)
   end
 
   # Does the release name mention this episode number as a standalone token

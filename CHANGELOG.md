@@ -5,8 +5,8 @@ Earlier releases are described in full at
 
 ## 0.1.59
 
-**laev was taking its host's logger with it — and a probe's answer could sit
-unnoticed for two and a half seconds.**
+**A search waited for its slowest site, a probe's answer could sit unnoticed
+for two and a half seconds, and laev was taking its host's logger with it.**
 
 ### A winner had to wait for the clock
 
@@ -34,6 +34,45 @@ Two things worth knowing about the shape of that:
   being beaten by a leader that answers a moment later. That is the trade the
   module already documented — a good answer now against a marginally better one
   later — applied as soon as there is an answer rather than at the next tick.
+
+### A search answers when the quick sites have, not when the slow one does
+
+A search was as slow as its slowest indexer. Measured on roki's server: for a
+title Nyaa was slow on, "found" came **17.1 s** after Play while everything
+after the search took 2.5 s — the search was 85% of the wait, and the releases
+that would have played were in hand after one second. 0.1.58's retry is part of
+that number: a Nyaa 504 takes eight to sixteen seconds to arrive, the
+per-attempt window is nine, so the first attempt times out and the second is
+waited for too. A retry is only worth having if it cannot hold the first
+answer.
+
+`search/2` and `anime_episode_search/3` now take `early_ms:` — answer with
+whatever has arrived by then — and `on_late:`, which receives what the slower
+sites send afterwards, refined exactly as the early releases were and with
+anything the caller already has left out. Live, on *Frieren*: 1,683 ms and 25
+releases waiting for everything; **702 ms and 8 releases** with a 700 ms
+window, `late: 2`, and ten more arriving after. Without `on_late` the
+stragglers are simply not waited for — their requests are in flight, so the
+next search finds the answers cached.
+
+The anime search is one round of four indexers now (Torrentio by Kitsu id and
+the three text queries) rather than a task beside a three-way merge, because
+the only question that matters here is which of them has answered yet. Two
+consequences:
+
+* the `:episode | :series | :mixed` scope is read off the releases themselves
+  rather than from which query found them — the same answer, and one that
+  survives a late arrival;
+* every release reaching a caller, early or late, has been through the same
+  episode and season tests and the same ranking.
+
+The terminal still waits for everything, deliberately: without somewhere to put
+"3 of 8, Nyaa still answering" it would be trading sources for speed with
+nobody told. That display is the next task.
+
+Also fixed on the way: an indexer that *raises* used to take the whole search
+down with it, because its task is linked to whoever is collecting. A malformed
+feed is that site failing now, like any other failure.
 
 ### A caller's budget reaches the anime search
 

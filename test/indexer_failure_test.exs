@@ -134,6 +134,30 @@ defmodule Laev.IndexerFailureTest do
     end
   end
 
+  describe "an indexer that raises" do
+    test "is that site failing, not the search coming down" do
+      # The task is linked to whoever is collecting, so a parse that trips over
+      # a malformed feed used to take the whole search with it.
+      good = fn -> {:ok, [release("a")]} end
+      bad = fn -> raise "malformed feed" end
+
+      {oks, errors, late} = Sources.collect([good, bad], 500, :fail)
+
+      assert oks == [{:ok, [release("a")]}]
+      assert [{:error, {:indexer_crashed, %RuntimeError{}}}] = errors
+      assert late == 0
+
+      # And it reads as a failure, so finding nothing because of it is not
+      # reported as finding nothing.
+      assert {:error, {:indexer_crashed, _}} = Sources.outcome([], errors, 0, false)
+    end
+
+    test "a throw is caught the same way" do
+      assert {[], [{:error, {:indexer_crashed, {:throw, :nope}}}], 0} =
+               Sources.collect([fn -> throw(:nope) end], 500, :fail)
+    end
+  end
+
   describe "the retry fits inside the wait" do
     test "every attempt plus its backoff lands before the task is given up on" do
       # A retry spent on a request nobody is listening for any more is worse
