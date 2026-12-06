@@ -35,22 +35,30 @@ defmodule Laev.LogQuietTest do
     :ok
   end
 
-  # The end state a user gets: laev's own boot installs the log, and by the time
-  # anything can be logged there is no filter left to crash. Elixir's
-  # `logger_translator` is installed before this and is gone by now.
-  test "a running laev has no primary filter left to crash" do
-    assert :logger.get_primary_config()[:filters] == []
+  # Both halves of who this is for. Installing empties the filters, because a
+  # filter that is not there cannot crash the terminal laev draws on — and
+  # until a program asks for that, every filter belongs to whoever's
+  # application this is. Booting laev as a dependency used to empty them
+  # anyway, which took Elixir's translation of OTP crash reports away from the
+  # host along with its handlers. See `Laev.Application.quiet_logger?/2`.
+  test "a dependency's filters survive laev booting" do
+    assert :logger_translator in filter_ids(),
+           "Elixir's translator belongs to the host until laev is the program"
   end
 
   test "install removes the filters it finds" do
     :logger.add_primary_filter(:laev_test_filter, {fn event, _config -> event end, []})
 
-    assert Enum.map(:logger.get_primary_config()[:filters], &elem(&1, 0)) == [:laev_test_filter]
+    assert :laev_test_filter in filter_ids()
 
     Laev.Log.install()
 
     assert :logger.get_primary_config()[:filters] == [],
            "a filter that is not there cannot crash, and nothing in laev needs one"
+  end
+
+  defp filter_ids do
+    for {id, _filter} <- :logger.get_primary_config()[:filters] || [], do: id
   end
 
   test "and what is logged still reaches the file handler" do

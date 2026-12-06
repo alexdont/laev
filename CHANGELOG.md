@@ -3,6 +3,39 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.59
+
+**laev was taking its host's logger with it.**
+
+`Laev.Log.install/0` removes every log handler there is and every primary
+filter. That is right for the terminal app — a stray line scrolls a picker out
+from under the cursor, and a crashing filter writes straight down file
+descriptor 2 past anything laev can install — and wrong for everybody else.
+`Laev.Application.start/2` did it unconditionally, so a Phoenix application
+with laev among its dependencies lost its `:default` handler at boot, got back
+the one OTP installs with `filter_default: :stop`, and from then on logged only
+supervisor reports: no request log, no `Logger.info` of its own. Elixir's
+translation of OTP crash reports went with the filters. It took weeks to
+notice, because the symptom is silence — a LiveView crash on mount went
+unrecorded for a month.
+
+laev now takes the logger over only when laev *is* the program:
+
+* the standalone binary, which `Laev.Application` could already recognise;
+* its own escript, which the VM records as `-escript main laev_escript` —
+  measured from the built binary rather than assumed. Another program's escript
+  is somebody else's terminal, so the name has to be laev's.
+
+`config :laev, quiet_logger: true | false` settles it either way: a host that
+wants laev's quiet file handler can ask for it, and one laev has judged wrongly
+can refuse. Verified from both sides with a throwaway application that depends
+on laev — its handlers, its filters and its own log lines all survive, and with
+the setting forced on they vanish exactly as they used to.
+
+Also: compiling laev as a dependency no longer warns twice about `Burrito.Util`
+being absent. It is an optional dependency and meant to be missing there; it is
+reached through `apply/3` now, which is what that costs.
+
 ## 0.1.58
 
 **One refusal from a tracker should not lose a search, or be reported as an
