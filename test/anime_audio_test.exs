@@ -253,7 +253,60 @@ defmodule Laev.AnimeAudioTest do
 
     test "nonsense is not a language" do
       refute Sources.maybe_audio_in?(source(@dub_1080), nil)
-      refute Sources.maybe_audio_in?(%{}, "en")
+    end
+
+    test "a film is read the other way round: untagged leaves it open" do
+      # Untagged means English on these indexers, which is the opposite of what
+      # it means for anime — and `strict_audio` depends on the difference, or
+      # it would throw away every film it had not opened yet.
+      film = source(@untagged, %{anime: false})
+
+      assert Sources.maybe_audio_in?(film, "en")
+      assert Sources.maybe_audio_in?(film, "fr"), "nothing in the name rules it out"
+      refute Sources.maybe_audio_in?(source("Heat.1995.1080p.ITA.x264", %{anime: false}), "fr")
+    end
+  end
+
+  describe "a list that cannot hold the dub" do
+    setup do
+      Application.put_env(:laev, :lang, "en")
+      :ok
+    end
+
+    # What those rounds were for. Laev's ranking already puts the dub-tagged
+    # names first, so once the releases that *could* be a dub are gone, what
+    # is left is the original — and a traced play spent 40 seconds and 16
+    # probes proving that one list at a time.
+    test "strict_audio empties it, rather than offering the original as a maybe" do
+      untagged = Enum.map([@untagged, "Overgeared S01E07 1080p WEB H264-OTHER"], &source/1)
+
+      assert Sources.rank(untagged, strict_audio: "en") == []
+    end
+
+    test "and keeps the ones that could be" do
+      kept =
+        [@untagged, @dub_1080, @dual]
+        |> Enum.map(&source/1)
+        |> Sources.rank(strict_audio: "en")
+        |> Enum.map(& &1.name)
+
+      assert kept == [@dub_1080, @dual]
+    end
+
+    test "a film is not emptied by the same filter" do
+      # Untagged films are English on these indexers; dropping the unexamined
+      # would leave nothing to examine.
+      films = Enum.map([@untagged], &source(&1, %{anime: false}))
+
+      assert Sources.rank(films, strict_audio: "en") != []
+    end
+
+    test "a multi-audio name leaves any language open" do
+      # "MULTi" says several and does not say which; it is still worth probing
+      # for a language that is not English.
+      assert Sources.rank([source(@multi)], strict_audio: "it") != []
+      assert Sources.rank([source(@dual)], strict_audio: "it") != []
+      assert Sources.rank([source(@dub_1080)], strict_audio: "it") == []
     end
   end
 

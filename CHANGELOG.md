@@ -35,6 +35,32 @@ Two things worth knowing about the shape of that:
   module already documented — a good answer now against a marginally better one
   later — applied as soon as there is an answer rather than at the next tick.
 
+### A list that cannot hold the dub says so
+
+`strict_audio:` kept every release whose tracks had not been read — right for
+films, where untagged means English and throwing away the unexamined would
+leave nothing to examine, and wrong for anime, where untagged is positively the
+Japanese original. So a caller looking for a dub was handed the original as a
+maybe, probed it, and went round again: one traced play spent **40 seconds and
+16 probes** on releases that could not have been the dub.
+
+It drops them now (`maybe_audio_in?/2` rather than "not known to be wrong"), so
+the list comes back empty at once and a caller can fall back to the original
+instead of paging for something that is not there. Films keep the old,
+permissive reading — the difference between the two is the whole point of
+`audio_claims/2`.
+
+### The release that just played is worth asking again
+
+`reuse_pack/2` asked the provider about the last release only when it was a
+*pack*, so replaying the episode you had just watched searched and probed from
+scratch — the release that had played that very episode was passed over.
+`Laev.Episodes.reusable?/2` now says yes to a pack (it may hold the episode) or
+to a single release that names *this* episode, asked of the name so that
+passing over a single release of some other episode costs nothing. What comes
+back is still checked against the episode wanted, so a name that merely
+mentions the number cannot become a wrong play.
+
 ### A search answers when the quick sites have, not when the slow one does
 
 A search was as slow as its slowest indexer. Measured on roki's server: for a

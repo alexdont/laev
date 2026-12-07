@@ -88,6 +88,42 @@ defmodule Laev.EpisodePickTest do
     end
   end
 
+  # `reuse_pack/2` in the CLI asks these two about the release that played last
+  # before it spends a provider round-trip on it: a pack may hold the episode
+  # wanted, and a single release holds the one it names — which is worth
+  # reusing when that is this one. Replaying an episode used to search and
+  # probe from scratch, because only packs were considered.
+  describe "is the release that played last worth asking again" do
+    @single "[Yameii] Overgeared - S01E06 [English Dub] [CR WEB-DL 1080p H264 AAC]"
+    @pack "[SubsPlease] Overlord IV (01-13) (1080p) [Batch]"
+
+    test "a single release of this very episode is" do
+      refute Laev.Sources.pack?(@single), "not a pack, which is why it was passed over"
+      assert Episodes.reusable?(@single, %{episode: 6, season: 1})
+    end
+
+    test "and not for any other episode" do
+      refute Episodes.reusable?(@single, %{episode: 7, season: 1})
+      refute Episodes.reusable?(@single, %{episode: 5, season: 1})
+    end
+
+    test "a pack is, whichever episode is wanted — it may hold it" do
+      assert Episodes.reusable?(@pack, %{episode: 1, season: nil})
+      assert Episodes.reusable?(@pack, %{episode: 12, season: nil})
+    end
+
+    test "a release of another season's episode 3 is not this season's" do
+      name = "Cyberpunk Edgerunners - S02E03 (WEB 1080p) [ENG]"
+
+      assert Episodes.reusable?(name, %{episode: 3, season: 2})
+      refute Episodes.reusable?(name, %{episode: 3, season: 1})
+    end
+
+    test "nothing to reuse is not a crash" do
+      refute Episodes.reusable?(nil, %{episode: 1, season: 1})
+    end
+  end
+
   describe "grouping releases by the number they use" do
     test "each release is asked for its own numbering" do
       ctx = %{episode: 3, tmdb_episode: 15, season: 1, anime: true}

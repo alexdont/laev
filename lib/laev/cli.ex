@@ -6366,7 +6366,12 @@ defmodule Laev.CLI do
     with false <- manual_pick?(ctx),
          %{"source" => %{"magnet" => magnet, "name" => name} = source} <-
            Laev.Resume.get(ctx.type, ctx.tmdb_id),
-         true <- Sources.pack?(name),
+         # A pack may hold the episode wanted; a single release holds the one
+         # it names, which is worth reusing when that is this one — the same
+         # episode played again, which used to search and probe from scratch.
+         # Checked against the *name* rather than by resolving it, so a single
+         # release of some other episode costs nothing to pass over.
+         true <- Laev.Episodes.reusable?(name, ctx),
          # The pack has to clear the same bar an automatic pick does, or lowering
          # the ceiling mid-season would go on quietly serving 4K from the
          # torrent the season started in.

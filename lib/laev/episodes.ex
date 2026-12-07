@@ -157,6 +157,27 @@ defmodule Laev.Episodes do
   defp season_is?(_season, nil), do: true
   defp season_is?(season, wanted), do: season == wanted
 
+  @doc """
+  Is the release that played last worth asking again for this episode?
+
+  Worth a provider round-trip when it could hold the episode: a pack may, and a
+  single release holds the one it names — which is worth reusing when that is
+  this one. Replaying an episode used to search and probe from scratch, because
+  only packs were considered, and the release that had just played *that very
+  episode* was passed over.
+
+  Asked of the release *name*, so passing over a single release of some other
+  episode costs nothing. What comes back is still checked against the episode
+  wanted — `names_episode?/3` on the resolved file — so a name that merely
+  looks like it mentions the number cannot turn into a wrong play.
+  """
+  def reusable?(name, ctx) when is_binary(name) do
+    Laev.Sources.pack?(name) or
+      Laev.FilePick.names_episode?(name, ctx[:season], ctx[:episode])
+  end
+
+  def reusable?(_name, _ctx), do: false
+
   @doc "Is this release a pack of several episodes rather than one?"
   def pack?(name) when is_binary(name),
     do: Regex.match?(~r/\bbatch|complete|\d+\s*[-~–]\s*\d+|\bS\d+\b(?!E)/i, name)

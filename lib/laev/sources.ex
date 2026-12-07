@@ -55,6 +55,15 @@ defmodule Laev.Sources do
   # apibay 0.04–0.32 s over six), while a Nyaa failure takes eight to sixteen
   # seconds to arrive. Waiting the full fifteen for one of those buys nothing;
   # asking a second time does.
+  # The language anime is made in. Donghua and Korean animation are on
+  # MyAnimeList too, and for them this is wrong in name — but it is right in
+  # what it is used for, which is "the audio a release has when it does not say
+  # otherwise, and the one a dub replaces". Up here because it is read from
+  # both the ranking and the filtering, and a module attribute read above its
+  # own definition is nil — which is how an untagged anime release briefly
+  # stopped being the original at all.
+  @original "ja"
+
   @gather_ms 25_000
   @retry_delay_ms 500
   @max_retries 1
@@ -1478,18 +1487,27 @@ defmodule Laev.Sources do
     * `max_resolution:` — drop anything above it. A browser on a laptop cannot
       play a 4K re-encode in real time, and probing forty releases to then
       discard the big ones wastes the probing.
-    * `strict_audio:` — keep only releases whose *audio* carries that language.
-      Subtitles do not count: somebody learning French needs French speech, and
-      a French subtitle track on a Japanese dub is not that.
+    * `strict_audio:` — keep only releases that could carry *audio* in that
+      language. Subtitles do not count: somebody learning French needs French
+      speech, and a French subtitle track on a Japanese dub is not that.
+
+      "Could" is the operative word, and it is `maybe_audio_in?/2`: a release
+      whose tracks have not been read is kept when its name leaves the question
+      open, and dropped when the name settles it. For anime that is the
+      difference between a list worth probing and three rounds that cannot
+      succeed — an untagged anime release is the original, so where a dub is
+      wanted, nothing about it is unknown. One traced play spent 40 seconds and
+      16 probes on releases that could not have been the dub.
     * `anime: true` — read these releases as anime: untagged audio is the
       original rather than English, and a dub or a dual-audio release outranks
       it when a dub is what was asked for. Releases laev found through its own
       anime paths carry this already; the option is for a caller holding
       releases from somewhere else, or ones rebuilt from storage.
 
-  A release whose tracks have not been read yet is kept — see `audio_in?/2`,
-  which distinguishes "not read" from "read, and not this language", because
-  throwing away everything unexamined would leave nothing to examine.
+  A film whose tracks have not been read is kept: untagged means English on
+  these indexers, so there is nothing to go on and throwing it away would leave
+  nothing to examine. An anime release is read differently — see
+  `maybe_audio_in?/2`.
   """
   def rank(sources, opts) when is_list(opts) do
     sources
@@ -1503,7 +1521,7 @@ defmodule Laev.Sources do
   defp filter_resolution(sources, cap), do: at_most(sources, cap)
 
   defp filter_audio(sources, nil), do: sources
-  defp filter_audio(sources, lang), do: Enum.filter(sources, &(audio_in?(&1, lang) != false))
+  defp filter_audio(sources, lang), do: Enum.filter(sources, &maybe_audio_in?(&1, lang))
 
   @doc """
   Does this release's audio carry `lang`?
@@ -1544,8 +1562,11 @@ defmodule Laev.Sources do
       iex> Laev.Sources.maybe_audio_in?(%{name: "[Yameii] Show - S01E06 [English Dub]"}, "en")
       true
 
-      iex> Laev.Sources.maybe_audio_in?(%{name: "[Group] Show - 06 (1080p)"}, "en")
+      iex> Laev.Sources.maybe_audio_in?(%{name: "[Group] Show - 06 (1080p)", anime: true}, "en")
       false
+
+      iex> Laev.Sources.maybe_audio_in?(%{name: "Heat.1995.1080p.BluRay.x264"}, "en")
+      true
   """
   @spec maybe_audio_in?(map(), String.t()) :: boolean()
   def maybe_audio_in?(source, lang) when is_binary(lang) do
@@ -1559,12 +1580,22 @@ defmodule Laev.Sources do
         false
 
       nil ->
-        {claims, multi?} = anime_audio(source)
-        multi? or wanted in claims
+        could_by_name?(source, wanted)
     end
   end
 
   def maybe_audio_in?(_source, _lang), do: false
+
+  # Nothing read: does the *name* leave it open? An anime release is held to
+  # the original when it says nothing, a film to nothing at all — see
+  # `audio_claims/2`. Either way a name claiming several languages leaves it
+  # open, and a name claiming one other language does not.
+  defp could_by_name?(source, wanted) do
+    untagged = if Map.get(source, :anime), do: [@original], else: []
+    {claims, multi?} = audio_claims(source, untagged)
+
+    multi? or claims == [] or wanted in claims
+  end
 
   # The languages of a release's audio, normalised. `tracks` is what a probe of
   # the file itself found; `langs` is what the indexer claimed, which is about
@@ -1687,12 +1718,6 @@ defmodule Laev.Sources do
     end
   end
 
-  # The language anime is made in. Donghua and Korean animation are on
-  # MyAnimeList too, and for them this is wrong in name — but it is right in
-  # what it is used for, which is "the audio a release has when it does not say
-  # otherwise, and the one a dub replaces".
-  @original "ja"
-
   # Half a tier: within a resolution, the original with subtitles you can read
   # beats one that has not been looked at. Not a whole tier, because an
   # untagged release almost always ships those subtitles too — the difference
@@ -1740,7 +1765,13 @@ defmodule Laev.Sources do
   # they are. A name is read only when neither exists, and then a dub tag, a
   # dual/multi tag and a language tag are each worth more than the silence
   # that used to be read as English.
-  defp anime_audio(source) do
+  defp anime_audio(source), do: audio_claims(source, [@original])
+
+  # The same reading for a film, except in the one case that differs: a film
+  # whose name says nothing about its audio tells us nothing — untagged means
+  # English on these indexers, and English is what most callers want — while an
+  # untagged *anime* release is positively the Japanese original.
+  defp audio_claims(source, untagged) do
     name = Map.get(source, :name) || ""
 
     case audio_langs(source) do
@@ -1749,7 +1780,7 @@ defmodule Laev.Sources do
           lang = dub_lang(name) -> {[lang], false}
           multi_named?(name) -> {[@original, "en"], true}
           code = detect_lang(name) -> {[code], false}
-          true -> {[@original], false}
+          true -> {untagged, false}
         end
 
       known ->
