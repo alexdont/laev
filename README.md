@@ -193,6 +193,18 @@ Laev.Playback.progress(ctx, 1860)             # posted back as it plays
 That needs **ffmpeg**, and somewhere with room for segments — point `TMPDIR` at
 real disk rather than a container's tmpfs.
 
+**Your logger stays yours.** The terminal app takes the logger over — it draws
+over the whole screen, and a stray line scrolls a picker out from under the
+cursor — but as a dependency laev leaves it alone, and your `:default` handler,
+your primary filters and your request log carry on. It decides by whether laev
+*is* the program (the standalone binary, or its own escript); if it ever
+decides wrongly, settle it yourself:
+
+```elixir
+config :laev, quiet_logger: false   # never touch my logger
+config :laev, quiet_logger: true    # take it over, and log to ~/.laev/laev.log
+```
+
 ## Configure
 
 Run `laev setup` — an interactive wizard that asks for your two keys,

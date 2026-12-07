@@ -180,7 +180,7 @@ find one. roki was carrying a copy of laev's own regexes to work that out.
 filter. That is right for the terminal app — a stray line scrolls a picker out
 from under the cursor, and a crashing filter writes straight down file
 descriptor 2 past anything laev can install — and wrong for everybody else.
-`Laev.Application.start/2` did it unconditionally, so a Phoenix application
+laev's application callback did it unconditionally, so a Phoenix application
 with laev among its dependencies lost its `:default` handler at boot, got back
 the one OTP installs with `filter_default: :stop`, and from then on logged only
 supervisor reports: no request log, no `Logger.info` of its own. Elixir's
@@ -190,7 +190,8 @@ unrecorded for a month.
 
 laev now takes the logger over only when laev *is* the program:
 
-* the standalone binary, which `Laev.Application` could already recognise;
+* the standalone binary, which laev's application module could already
+  recognise;
 * its own escript, which the VM records as `-escript main laev_escript` —
   measured from the built binary rather than assumed. Another program's escript
   is somebody else's terminal, so the name has to be laev's.
