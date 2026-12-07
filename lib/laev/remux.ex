@@ -240,6 +240,13 @@ defmodule Laev.Remux do
       hls.js `startPosition: 0`, which pins playback to the beginning). Good for
       movies, where a full remux would be a multi-minute wait.
   """
+  # Enough film in hand to start playing. Two segments at the four seconds
+  # `Laev.Remux.Worker` now cuts to, or one of whatever a stream copy produced
+  # — a copy runs tens of times faster than playback, so it is never the thing
+  # that runs out. Measured on a 1080p re-encode: 2.85 s to this point against
+  # 4.07 s for three segments, and 9.85 s before the keyframes were forced.
+  @enough_to_start 8.0
+
   def await_ready(id, mode \\ :complete, timeout \\ 300_000) do
     wait_ready(id, mode, timeout, System.monotonic_time(:millisecond))
   end
@@ -259,11 +266,34 @@ defmodule Laev.Remux do
   end
 
   defp ready?(id, :complete), do: playlist(id) =~ "#EXT-X-ENDLIST"
-  # Ready once there are a few segments to play — or immediately if it's a
+
+  # Ready once there is enough *film* to start on — or immediately if it's a
   # finished (cached) remux, however short.
+  #
+  # This counted segments before, three of them, which is only a measure of
+  # film if a segment is a known length. It was not: nothing forced the
+  # encoder's keyframes to the segment length, so segments came out at the
+  # encoder's own interval — ten seconds on a 24fps source — and "three
+  # segments" quietly meant thirty seconds of film instead of twelve. Asking
+  # for seconds says what is meant and cannot drift with a flag.
   defp ready?(id, :fast) do
     pl = playlist(id)
-    pl =~ "#EXT-X-ENDLIST" or length(String.split(pl, ".ts")) >= 4
+
+    pl =~ "#EXT-X-ENDLIST" or media_seconds(pl) >= @enough_to_start
+  end
+
+  # What the playlist says it holds, in seconds of film.
+  defp media_seconds(playlist) do
+    ~r/#EXTINF:([0-9.]+)/
+    |> Regex.scan(playlist, capture: :all_but_first)
+    |> Enum.reduce(0.0, fn [seconds], total -> total + parse_seconds(seconds) end)
+  end
+
+  defp parse_seconds(text) do
+    case Float.parse(text) do
+      {seconds, _rest} -> seconds
+      :error -> 0.0
+    end
   end
 
   @doc """

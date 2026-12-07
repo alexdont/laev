@@ -100,9 +100,28 @@ defmodule Laev.RD do
 
     # Five calls, or none. What was resolved before is remembered per episode
     # and checked before it is trusted — see `Laev.RD.Cache`.
-    case lookup(hash, season, episode, opts) do
+    case timed(opts, :cached, fn -> lookup(hash, season, episode, opts) end) do
       {:ok, stream} -> {:ok, stream}
       :miss -> fresh_resolve(magnet, hash, season, episode, opts)
+    end
+  end
+
+  # How long each call to the provider took, for a caller that asked to be
+  # told: `steps:` is called with `{name, milliseconds}` as each one finishes.
+  # Without it this is a function call and nothing else.
+  #
+  # It exists because a probe that takes six seconds says nothing about which
+  # of its five calls took them, and the answer decides what is worth fixing:
+  # the add, the wait for the file list, or the unrestrict at the end.
+  defp timed(opts, name, fun) do
+    case Keyword.get(opts, :steps) do
+      nil ->
+        fun.()
+
+      steps when is_function(steps, 1) ->
+        {us, result} = :timer.tc(fun)
+        steps.({name, div(us, 1000)})
+        result
     end
   end
 
@@ -115,18 +134,19 @@ defmodule Laev.RD do
   defp fresh_resolve(magnet, hash, season, episode, opts) do
     patience = Keyword.get(opts, :patience, 12)
 
-    with {:ok, %{"id" => id}} <- add_magnet(magnet) do
+    with {:ok, %{"id" => id}} <- timed(opts, :add, fn -> add_magnet(magnet) end) do
       # Adding a magnet creates a torrent in the account whatever happens next,
       # and a probe that loses a hedged race is killed before it can tidy up.
       # The claim is what gets it deleted anyway — see `Laev.RD.Ledger`.
       Ledger.claim(id)
 
       result =
-        with {:ok, info} <- await_file_list(id),
+        with {:ok, info} <- timed(opts, :info, fn -> await_file_list(id) end),
              {:ok, file} <- FilePick.choose(info["files"], episode, season),
-             :ok <- select_files(id, [file["id"]]),
-             {:ok, %{"links" => [link | _]}} <- await_links(id, patience),
-             {:ok, unrestricted} <- unrestrict(link) do
+             :ok <- timed(opts, :select, fn -> select_files(id, [file["id"]]) end),
+             {:ok, %{"links" => [link | _]}} <-
+               timed(opts, :links, fn -> await_links(id, patience) end),
+             {:ok, unrestricted} <- timed(opts, :unrestrict, fn -> unrestrict(link) end) do
           {:ok, stream_from(unrestricted)}
         end
 

@@ -35,6 +35,55 @@ Two things worth knowing about the shape of that:
   module already documented — a good answer now against a marginally better one
   later — applied as soon as there is an answer rather than at the next tick.
 
+### A remux was waiting for thirty seconds of film to start playing twelve
+
+`-hls_time 4` asks for four-second segments, and a segment can only begin at a
+keyframe — but nothing told the encoder to lay one down every four seconds, so
+it used its own interval. libx264's default is 250 frames, which on a 24fps
+source is a **ten-second** segment. `ready?(:fast)` then waited for three of
+them: thirty seconds of film before a browser was allowed to start, for a rule
+that was written to mean twelve.
+
+Measured on a 1080p re-encode of the same file, same encoder, nothing else
+changed:
+
+| | segment length | playable after |
+| --- | --- | --- |
+| before | 10.4 s | 9.85 s |
+| keyframes forced to 4 s | 4.0 s | 4.07 s |
+| …and readiness in seconds of film | 4.0 s | 2.85 s |
+
+And on the hardware encoder this machine actually picks: 3.09 s → 0.99 s.
+
+Two changes, and they belong together:
+
+* the re-encode asks for a keyframe every four seconds —
+  `-force_key_frames expr:gte(t,n_forced*4)`, by time rather than frame count
+  so it holds at any frame rate, and through ffmpeg rather than an encoder flag
+  so it holds for the hardware encoders too. A stream copy is not asked, since
+  it cannot insert one. Four-second GOPs at 6 Mbit/s are ordinary for
+  streaming;
+* **readiness is seconds of film, not a number of files.** Counting segments
+  only measures film if a segment is a known length, which is exactly what was
+  not true. Eight seconds in hand — two of the new segments, or one of whatever
+  a copy produced, since a copy runs tens of times faster than playback and is
+  never what runs out.
+
+`-hls_init_time`, which was suggested for this, turns out to buy nothing once
+the keyframes are forced: the forced ones override it, and the measurement
+shows no difference at all.
+
+### A probe says where its six seconds went
+
+`Laev.Providers.probe_sources/2` takes `timings: true` and reports each checked
+release as `{:timings, index, source, %{total_ms:, steps:, reused:}}` before its
+result. `steps` is the provider calls that were actually made — `add`, `info`,
+`select`, `links`, `unrestrict` — each in milliseconds, or `cached` alone when
+laev had the link already and asked the provider nothing.
+
+Off unless asked for, because a notify is a function somebody else wrote and a
+message shape it has never seen is a crash in their code rather than a feature.
+
 ### A list that cannot hold the dub says so
 
 `strict_audio:` kept every release whose tracks had not been read — right for

@@ -83,6 +83,35 @@ defmodule Laev.Providers do
   # Resolve for probing, blocklist-aware: known-DMCA hashes skip RD (it
   # would 451 again) but still get tried on TorBox. New 451s only enter the
   # blocklist when TorBox can't play them either.
+  @doc """
+  A probe, and where its time went: `{result, %{total_ms:, steps:, reused:}}`.
+
+  `steps` is the provider calls that were made — `add`, `info`, `select`,
+  `links`, `unrestrict` — each in milliseconds, or `cached` alone when laev had
+  the link already and made none. A probe that takes six seconds used to say
+  nothing about which of those took them, and the answer is what decides
+  whether anything can be done about it.
+
+  `reused` is true when nothing was asked of the provider at all.
+  """
+  def timed_probe(source, resolve_opts) do
+    key = {__MODULE__, :steps, make_ref()}
+    Process.put(key, [])
+
+    collect = fn {name, ms} -> Process.put(key, [{name, ms} | Process.get(key, [])]) end
+
+    {us, result} = :timer.tc(fn -> probe_resolve(source, Keyword.put(resolve_opts, :steps, collect)) end)
+
+    steps = Process.delete(key) || []
+
+    {result,
+     %{
+       total_ms: div(us, 1000),
+       steps: Map.new(steps),
+       reused: match?({:ok, _}, result) and Keyword.keys(steps) == [:cached]
+     }}
+  end
+
   defp probe_resolve(source, resolve_opts) do
     cond do
       Blocklist.blocked?(source.hash) and Torbox.configured?() ->
@@ -150,6 +179,12 @@ defmodule Laev.Providers do
   providers, reporting each outcome through `opts[:notify]` as
   `{:result, index, source, {:ok, stream} | {:error, reason}}`.
 
+  With `timings: true` each checked release is also reported as
+  `{:timings, index, source, %{total_ms:, steps:, reused:}}` before its result
+  — see `timed_probe/2`. Off by default, because a notify is a function
+  somebody else wrote and a message shape it has never seen is a crash in
+  their code.
+
   Pass `ctx:` — a map with `:episode` and optionally `:tmdb_episode`, `:season`
   and `:anime` — and two things happen that cannot happen without it: each
   release is asked for the episode number *it* uses, so a pack numbered 13..25
@@ -192,11 +227,19 @@ defmodule Laev.Providers do
   defp probe_batch(indexed_sources, opts) do
     notify = Keyword.get(opts, :notify, fn _ -> :ok end)
     resolve_opts = [patience: 5] ++ Keyword.take(opts, [:episode, :season])
+    timings? = Keyword.get(opts, :timings, false)
 
     indexed_sources
     |> Laev.Scope.async_stream(
       fn {source, index} ->
-        notify.({:result, index, source, probe_resolve(source, resolve_opts)})
+        {result, timings} = timed_probe(source, resolve_opts)
+
+        # Only for a caller that asked: a notify is a function somebody else
+        # wrote, and handing it a message shape it has never seen is a crash in
+        # their code, not a feature.
+        if timings?, do: notify.({:timings, index, source, timings})
+
+        notify.({:result, index, source, result})
       end,
       max_concurrency: Keyword.get(opts, :concurrency, @probe_concurrency),
       ordered: false,
