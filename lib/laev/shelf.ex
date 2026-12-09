@@ -630,9 +630,15 @@ defmodule Laev.Shelf do
       title: anime.title || details["name"] || details["title"],
       mal_id: mal_id,
       note: anime_progress_note(anime, watched),
-      # Said rather than left out: every row on this page is asked whether it is
-      # caught up, and an anime in progress has episodes waiting by definition.
-      caught_up: false,
+      # Nothing left to watch is "caught up", whatever MyAnimeList's status
+      # still says. This read `false` on the premise that an anime in progress
+      # has episodes waiting by definition — and that is untrue of the one way
+      # most anime are actually finished here: episode by episode, which never
+      # writes the whole-entry mark that ctrl-w writes. So five anime with
+      # every episode watched — 24/24, 12/12 — sat in the active list for good,
+      # and the list said there were twenty-three things to watch when there
+      # were eighteen.
+      caught_up: all_watched?(anime, watched),
       held: anime.status == "on_hold",
       # MAL's own timestamp, or laev's if it played this here more recently —
       # either way, when you last watched it.
@@ -640,6 +646,14 @@ defmodule Laev.Shelf do
       order: order
     })
   end
+
+  # Every episode there is, watched. Nil when the count is unknown — an anime
+  # laev has no episode total for cannot be known to be finished, and guessing
+  # would hide something halfway through.
+  defp all_watched?(%{episodes: total}, watched) when is_integer(total) and total > 0,
+    do: watched >= total
+
+  defp all_watched?(_anime, _watched), do: false
 
   # "7/24 episodes", with "on hold" said out loud — the difference between
   # something you are watching and something you put down.

@@ -3,6 +3,37 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.62
+
+**An anime you had watched every episode of stayed in the active Watchlist for
+good.**
+
+Reported as a Mac still being wrong after 0.1.60 — and it was not the Mac. Both
+machines showed the same thing, and both were wrong: the active list claimed
+**twenty-three** things to watch on a real account when there were **eighteen**.
+The Mac's twenty-four was those twenty-three plus a film being watched on it
+that had not synced yet.
+
+There are two ways an anime gets finished here. ctrl-w on the whole entry
+writes one mark, which `Laev.Position.anime_finished/0` reads and the Watchlist
+honours — 335 of them on that account. Watching it *episode by episode* writes
+a mark per episode and never that one. And the row builder said
+
+```elixir
+caught_up: false,   # an anime in progress has episodes waiting by definition
+```
+
+which is untrue of exactly the second way. So five anime with every episode
+watched — 24/24, 24/24, 24/24, 12/12, 12/12, MyAnimeList still saying
+"watching" — sat in the active list with nothing left to watch in them.
+
+Nothing left to watch is "caught up" now, whatever the status says, and they
+move to the section that means that. Not *finished*: that would mean writing a
+mark, and pushing it, and telling MyAnimeList you had finished something —
+from drawing a page. An anime whose episode count nobody knows stays active,
+because without a total there is no telling whether anything is left and
+guessing would hide something halfway through.
+
 ## 0.1.61
 
 **Esc could not leave the featured pages.**
