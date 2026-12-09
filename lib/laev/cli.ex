@@ -2534,14 +2534,22 @@ defmodule Laev.CLI do
   end
 
   defp watch_imdb(imdb_id) do
-    screen(fn -> watch_imdb(imdb_id) end)
-
     # The curated file first: it is right where TMDB's reverse lookup is wrong.
     # tt13207736 resolves on TMDB to an entity that 404s when fetched, while the
     # curated list knows it means four separate shows.
     case Laev.Franchises.by_imdb(imdb_id) do
-      nil -> watch_imdb_via_tmdb(imdb_id)
-      franchise -> franchise |> franchise_screen(fn -> back() end) |> play_found()
+      nil ->
+        watch_imdb_via_tmdb(imdb_id)
+
+      franchise ->
+        case franchise_screen(franchise, fn -> back() end) do
+          title when is_map(title) ->
+            screen(fn -> watch_imdb(imdb_id) end)
+            play_title(title)
+
+          other ->
+            other
+        end
     end
   end
 
@@ -2556,19 +2564,25 @@ defmodule Laev.CLI do
     end
   end
 
-  defp play_found(title) when is_map(title), do: play_title(title)
-  defp play_found(other), do: other
-
   defp watch_by_name(query) do
     # A trailing year ("in the gray 2026") kills TMDB's text match — strip it
     # and use it to rank instead (soft, ±1: release dates shift).
     {q, year} = split_year(query)
-    screen(fn -> watch_title(query) end)
+
     # The results of a search are a list like any other: the player's menu
-    # offers them back rather than making you type the query again.
+    # offers them back rather than making you type the query again. That is the
+    # list to come back to, which is not the same thing as the screen esc goes
+    # to — see `featured_browse/1`.
     Laev.Nav.mark_list("search: #{query}", fn -> watch_title(query) end)
-    title = pick_title(q, year, 1, []) || back()
-    play_title(title)
+
+    case pick_title(q, year, 1, []) do
+      nil ->
+        back()
+
+      title ->
+        screen(fn -> watch_title(query) end)
+        play_title(title)
+    end
   end
 
   # Everything downstream of "which title": details → (episodes) → sources.
@@ -3339,9 +3353,20 @@ defmodule Laev.CLI do
   end
 
   defp featured_browse(type) do
-    screen(fn -> featured_browse(type) end)
-    title = pick_featured(type, 1, []) || back()
-    play_title(title)
+    # Registered as the way back *after* something has been picked, never
+    # before: `back/0` runs the screen it pops, so a page that pushes itself
+    # and then calls `back/0` on esc pops itself and draws itself again. That
+    # is a locked app — esc on trending movies redrew trending movies, however
+    # many times it was pressed, and the only way out was to play something.
+    case pick_featured(type, 1, []) do
+      nil ->
+        back()
+
+      title ->
+        screen(fn -> featured_browse(type) end)
+        Laev.Nav.mark_list(featured_header(type), fn -> featured_browse(type) end)
+        play_title(title)
+    end
   end
 
   defp pick_featured(type, page, acc) do

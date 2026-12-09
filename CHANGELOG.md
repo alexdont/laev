@@ -5,6 +5,40 @@ Earlier releases are described in full at
 
 ## 0.1.61
 
+**Esc could not leave the featured pages.**
+
+Reported by a user: on trending movies — and on shows, which is the same
+function — esc did not go back. It redrew the page, however many times it was
+pressed, and the only way out of laev was to play something and quit from
+there.
+
+`back/0` runs the screen it pops, and `featured_browse/1` registered *itself*
+as the screen to come back to before it knew what had been picked:
+
+```elixir
+screen(fn -> featured_browse(type) end)       # the way back is this page
+title = pick_featured(type, 1, []) || back()  # esc pops it and draws it again
+```
+
+The registration is there for a good reason — after a play, or a dead end in
+the source search, you should come back to the list rather than to nothing —
+but it has to happen once something *has* been picked. Three other pages
+already did it that way; three did not, so the fix is three fixes:
+
+* **the featured pages** (trending movies, trending shows), which is what was
+  reported;
+* **a search-results page** — `watch_by_name/1` registered `watch_title/1`,
+  which calls it straight back, so esc on the results of `laev watch "…"` was
+  the same loop by a longer route;
+* **an IMDb id that resolves to a curated list**, which registered itself
+  before opening the list.
+
+Since the pattern has now gone wrong in three places out of six and the
+symptom is an app you cannot leave, there is a test for it: no page may
+register a way back from its own body, where esc will find it too — only from
+inside the branch that has a title. It flags all three of the old shapes and
+passes the new ones.
+
 **One ordered stream of what a play is doing, for the terminal and for a web
 app alike — and the terminal now starts checking releases while a slow site is
 still answering.**
