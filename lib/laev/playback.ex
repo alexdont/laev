@@ -73,6 +73,9 @@ defmodule Laev.Playback do
     end
   end
 
+  defp elem_or({:error, reason}, _fallback), do: reason
+  defp elem_or(_other, fallback), do: fallback
+
   @doc """
   What the page needs to play this stream.
 
@@ -80,13 +83,19 @@ defmodule Laev.Playback do
   is not something a browser can read, which is most of them.
   """
   def browser_source(ctx, stream, opts \\ []) do
+    progress = Keyword.get(opts, :progress)
+
     source =
       cond do
+        # Nothing to prepare: the browser reads this release as it is, so no
+        # preparing stage is reported at all. Saying "preparing 0.0s" about it
+        # would be a small lie about a real play.
         browser_readable?(stream) ->
           %{kind: :direct, url: stream.url, mime: mime_for(stream.filename), playable: true}
 
         match?({:ok, _}, remux(stream)) ->
           {:ok, id} = remux(stream)
+          Laev.Progress.stage(progress, :preparing, how: Remux.how(id), remux_id: id)
 
           %{
             kind: :remux,
@@ -143,12 +152,16 @@ defmodule Laev.Playback do
   full two hours: nobody was going to watch it, and on a re-encode that is a
   core burning for an audience of none.
   """
-  def ready(remux_id, mode \\ :fast, timeout \\ 180_000) do
+  def ready(remux_id, mode \\ :fast, timeout \\ 180_000, opts \\ []) do
+    progress = Keyword.get(opts, :progress)
+
     case Remux.await_ready(remux_id, mode, timeout) do
       :ok ->
+        Laev.Progress.event(progress, :ready, Remux.in_hand(remux_id))
         :ok
 
       other ->
+        Laev.Progress.failed(progress, :preparing, elem_or(other, :not_ready))
         Remux.stop(remux_id)
         other
     end

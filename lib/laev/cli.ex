@@ -17,6 +17,18 @@ defmodule Laev.CLI do
   # long as one click takes.
   @verify_ttl_s 60
 
+  # How long a search may hold a play before it answers with what it has. The
+  # rest arrives through `on_late` and joins the next page — measured on a real
+  # account, the quick sites are in within a second and Nyaa can take
+  # seventeen. Up here with the other constants: an attribute read above its own
+  # definition is nil, which the compiler says and I have now been told twice.
+  @early_search_ms 1_500
+
+  # How long to wait for a slow site when the quick ones found nothing at all.
+  # Two of these, so the whole wait is the search's own budget — after which
+  # every indexer has been given up on and nothing more is coming.
+  @late_source_wait_ms 12_000
+
   @backends %{"apibay" => :apibay, "nyaa" => :nyaa, "anime" => :anime}
 
   def main(argv) do
@@ -2628,10 +2640,20 @@ defmodule Laev.CLI do
 
       :no ->
         verify_episode(ctx)
+        progress = play_progress()
 
-        title.type
-        |> title_sources(title_variants(details, title.title), title.year, imdb, season, episode)
-        |> probe_and_pick(rd_opts(season, episode), ctx)
+        # Bracketed here rather than inside `title_sources/6`: a film is looked
+        # for under its original title as well as its English one, and a show
+        # by id as well as by name, so the searching that a play does is
+        # several queries and one stage.
+        Laev.Progress.stage(progress, :searching, query: title.title)
+
+        sources =
+          title_sources(title.type, title_variants(details, title.title), title.year, imdb, season, episode)
+
+        Laev.Progress.event(progress, :found, releases: length(sources), late: 0)
+
+        probe_and_pick(sources, [progress: progress] ++ rd_opts(season, episode), ctx)
     end
   end
 
@@ -2729,11 +2751,12 @@ defmodule Laev.CLI do
             :ok
 
           :no ->
-            sources = anime_episode_sources(search_title, n, kitsu.kitsu_id)
+            progress = play_progress()
+            sources = anime_episode_sources(search_title, n, kitsu.kitsu_id, progress)
             q = Sources.anime_episode_query(search_title, n)
 
             with_library(q, sources)
-            |> probe_and_pick(rd_opts(ctx.season, n), ctx)
+            |> probe_and_pick([progress: progress] ++ rd_opts(ctx.season, n), ctx)
         end
     end
   end
@@ -2947,17 +2970,61 @@ defmodule Laev.CLI do
 
   # Returns episode-specific releases first, then the show's batch packs
   # (either can contain the episode; RD's file picker extracts it).
-  defp anime_episode_sources(search_title, episode, kitsu_id) do
+  defp anime_episode_sources(search_title, episode, kitsu_id, progress \\ nil) do
+    parent = self()
+
+    # Answered as soon as the quick sites have, with the slow ones arriving
+    # afterwards — `probe_and_pick/5` takes them into the list before it
+    # chooses its next page, so starting sooner costs nothing in sources. A
+    # title Nyaa is slow on was 17 s of searching before anything was checked.
     {:ok, sources, _scope, report} =
       Sources.anime_episode_search(search_title, episode,
         kitsu_id: kitsu_id,
         search_title: search_title,
-        report: true
+        report: true,
+        progress: progress,
+        early_ms: @early_search_ms,
+        on_late: fn releases ->
+          Laev.Progress.event(progress, :late, releases: length(releases))
+          send(parent, {:late_sources, releases})
+        end
       )
 
     say_failed(Keyword.get(report, :failed, []))
+    late = Keyword.get(report, :late, 0)
 
-    sources
+    cond do
+      # Answering early is only worth anything if there is something to answer
+      # with. Nothing yet and sites still out means waiting is the whole job:
+      # going on with an empty list ends the play — `probe_and_pick/5` has
+      # nothing to probe — while the releases were a second away. Measured
+      # without a Kitsu id, where Torrentio contributes nothing and all three
+      # text queries were still running at the window.
+      sources == [] and late > 0 ->
+        IO.puts(:stderr, faint("  nothing yet — waiting for #{late} #{if late == 1, do: "site", else: "sites"}"))
+        await_late_sources(progress)
+
+      late > 0 ->
+        IO.puts(:stderr, faint("  #{late} more #{if late == 1, do: "site", else: "sites"} still answering — checking what is here"))
+        sources
+
+      true ->
+        sources
+    end
+  end
+
+  # What the slow sites send, for a play that has nothing else to go on. The
+  # wait is the search's own budget: by then every indexer has been given up
+  # on and there is nothing left to arrive.
+  defp await_late_sources(progress, waited \\ 0) do
+    receive do
+      {:late_sources, more} ->
+        Laev.Progress.event(progress, :found, releases: length(more), late: 0)
+        more
+    after
+      @late_source_wait_ms ->
+        if waited > 0, do: [], else: await_late_sources(progress, waited + 1)
+    end
   end
 
   # A site that did not answer, said out loud. An anime episode is searched for
@@ -4322,6 +4389,75 @@ defmodule Laev.CLI do
   # is an explicit picker choice, not an endless background churn.
   @probe_page 8
 
+  # The progress a terminal play reports through: the clock starts before the
+  # search, because "searching 0.8s" measured from the end of searching is not
+  # a measurement of anything.
+  #
+  # Events come back as messages, which is the only shape that works here —
+  # the probing runs its tasks in the caller, so nothing can be printed from
+  # this process while it happens. They are folded and said in one line at the
+  # end, where they explain the wait that just happened.
+  #
+  # `LAEV_PROGRESS=on` prints each event as it arrives instead, from whichever
+  # process reports it.
+  defp play_progress do
+    parent = self()
+    # Read straight from the environment rather than registered as a setting:
+    # this is a trace for working out where a slow play went, not something to
+    # offer anybody in the settings screen.
+    loud? = System.get_env("LAEV_PROGRESS") in ["on", "1", "true"]
+
+    progress =
+      Laev.Progress.new(fn event ->
+        if loud?, do: IO.puts(:stderr, faint("  · #{event.at_ms}ms #{inspect(Map.delete(event, :at_ms))}"))
+        send(parent, {:laev_progress, event})
+      end)
+
+    # Kept here as well as passed along: the end of a play — `finish_play/4` —
+    # is reached from four places that no longer have the options the search
+    # was given, and the last event is the one that turns "checking 8/8" into
+    # "checked 8 in 1.5s". A play is one process in the terminal, which is what
+    # makes this the right place for it and not a global.
+    Process.put(:laev_progress, progress)
+    progress
+  end
+
+  defp current_progress, do: Process.get(:laev_progress)
+
+  # Everything the play has reported so far, folded into the one line that says
+  # where the wait went. Drained rather than watched, because this process was
+  # busy doing the work the events are about.
+  defp progress_line(line \\ Laev.Progress.Line.new()) do
+    receive do
+      {:laev_progress, event} -> progress_line(Laev.Progress.Line.update(line, event))
+    after
+      0 -> line
+    end
+  end
+
+  # Where the wait went, in one line, before the player opens. Said once and
+  # only when there is something to say: a play served from a release already
+  # in the account has no stages worth a sentence.
+  defp say_progress do
+    Laev.Progress.stage(current_progress(), :playing)
+    Process.delete(:laev_progress)
+
+    case progress_line() |> Laev.Progress.Line.render() do
+      "" -> :ok
+      line -> IO.puts(:stderr, faint("  " <> line))
+    end
+  end
+
+  # Late arrivals from a search that answered early, taken into the list before
+  # the next page is chosen — so starting sooner costs nothing in sources.
+  defp with_late_arrivals(sources) do
+    receive do
+      {:late_sources, more} -> with_late_arrivals(Sources.rank(sources ++ more))
+    after
+      0 -> sources
+    end
+  end
+
   defp probe_and_pick(sources, rd_opts, ctx, playable_so_far \\ [], sub_task \\ nil)
 
   defp probe_and_pick([], _rd_opts, _ctx, [], _sub_task) do
@@ -4330,7 +4466,7 @@ defmodule Laev.CLI do
 
   defp probe_and_pick(sources, rd_opts, ctx, playable_so_far, sub_task) do
     check_subscription()
-    sources = within_ceiling(sources)
+    sources = sources |> with_late_arrivals() |> within_ceiling()
 
     # Auto-pick does not need a page.
     #
@@ -4615,6 +4751,8 @@ defmodule Laev.CLI do
   defp sources_key(ctx), do: {ctx.type, ctx.tmdb_id, ctx[:season], ctx[:episode]}
 
   defp finish_play(ctx, source, stream, sub_task) do
+    say_progress()
+
     case Process.get(:laev_mode, :play) do
       :download ->
         if sub_task, do: Task.shutdown(sub_task, :brutal_kill)

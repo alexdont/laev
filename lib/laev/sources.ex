@@ -121,8 +121,13 @@ defmodule Laev.Sources do
   With `early_ms: ms` the answer comes back as soon as that window is up with
   whatever has arrived, and `on_late:` receives what the slower sites send
   afterwards — see `early_round/3`.
+
+  `progress:` — a `Laev.Progress` — reports the searching stage and what it
+  came to, so a caller showing progress does not have to time the call itself.
   """
   def search(query, opts \\ []) do
+    progress = Keyword.get(opts, :progress)
+
     indexers =
       case Keyword.get(opts, :backend, :apibay) do
         :anime -> [fn -> search_nyaa(query) end]
@@ -136,7 +141,35 @@ defmodule Laev.Sources do
     # big coverage boost for movies/TV — added when `opts[:torrentio]` is given.
     indexers = indexers ++ torznab_indexer(query) ++ torrentio_indexer(opts)
 
-    merge_search(indexers, Keyword.take(opts, [:backend_timeout, :report, :early_ms, :on_late]))
+    Laev.Progress.stage(progress, :searching, indexers: length(indexers), query: query)
+
+    answer = merge_search(indexers, Keyword.take(opts, [:backend_timeout, :report, :early_ms, :on_late]))
+
+    found(progress, answer)
+  end
+
+  # What a search came to, for whoever is watching: how many releases, and how
+  # many sites are still answering — which is the difference between a short
+  # list and a short list *so far*.
+  defp found(nil, answer), do: answer
+
+  defp found(progress, answer) do
+    case answer do
+      {:ok, releases} ->
+        Laev.Progress.event(progress, :found, releases: length(releases), late: 0)
+
+      {:ok, releases, report} ->
+        Laev.Progress.event(progress, :found,
+          releases: length(releases),
+          late: Keyword.get(report, :late, 0),
+          failed: Keyword.get(report, :failed, [])
+        )
+
+      {:error, reason} ->
+        Laev.Progress.failed(progress, :searching, reason)
+    end
+
+    answer
   end
 
   @doc "True when a Jackett/Prowlarr Torznab endpoint is configured."
@@ -478,6 +511,10 @@ defmodule Laev.Sources do
     budget = Keyword.get(opts, :backend_timeout)
     early_ms = Keyword.get(opts, :early_ms)
 
+    # This path's own stage, reported here rather than by the three text
+    # searches inside it: one play is one search, whatever it takes to make.
+    progress = Keyword.get(opts, :progress)
+
     # The season to hold releases to: the caller's when it knows (TMDB's, when
     # that season is this entry), else what the entry's own title says.
     wanted = Keyword.get(opts, :season) || wanted_season(Keyword.get(opts, :search_title))
@@ -498,6 +535,8 @@ defmodule Laev.Sources do
 
     refine = fn releases -> keep_for(releases, episode, wanted) end
 
+    Laev.Progress.stage(progress, :searching, indexers: length(indexers), query: title)
+
     {oks, errors, late} =
       early_round(indexers, early_ms || budget || @gather_ms,
         backend_timeout: budget,
@@ -509,6 +548,12 @@ defmodule Laev.Sources do
     sources = refine.(for {:ok, list} <- oks, release <- list, do: release)
 
     report = [late: late, failed: Enum.map(errors, &reason/1)]
+
+    Laev.Progress.event(progress, :found,
+      releases: length(sources),
+      late: late,
+      failed: Enum.map(errors, &reason/1)
+    )
 
     # Always an answer, never an error: this has only ever returned `{:ok, …}`
     # and both callers match on it. A site that failed is in `failed:` instead

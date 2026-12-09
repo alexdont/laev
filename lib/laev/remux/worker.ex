@@ -35,7 +35,8 @@ defmodule Laev.Remux.Worker do
       port: nil,
       os_pid: nil,
       last_error: nil,
-      subs: []
+      subs: [],
+      how: nil
     }
 
     # Trap exits so terminate/2 runs on supervisor shutdown (kills ffmpeg,
@@ -55,6 +56,13 @@ defmodule Laev.Remux.Worker do
     # Persist the track list so a reused cache (no worker) can still expose subs.
     write_subs_manifest(state.dir, subs)
     args = ffmpeg_args(state.url, state.dir, subs, streams)
+
+    # Copying the video or re-encoding it is the difference between a stream
+    # ready in a second and one that takes as long as the machine takes — the
+    # single most useful thing to say about a wait, and only this process knows
+    # it, having just probed the file.
+    how = if video_codec(streams) == "h264", do: :copy, else: :reencode
+
     ffmpeg = System.find_executable("ffmpeg")
     port = Port.open({:spawn_executable, ffmpeg}, [:binary, :exit_status, :stderr_to_stdout, args: args])
 
@@ -65,11 +73,14 @@ defmodule Laev.Remux.Worker do
       end
 
     Process.send_after(self(), :ttl, @ttl_ms)
-    {:noreply, %{state | port: port, os_pid: os_pid, subs: subs}}
+    {:noreply, %{state | port: port, os_pid: os_pid, subs: subs, how: how}}
   end
 
   @impl true
   def handle_call(:subtitles, _from, state), do: {:reply, state.subs, state}
+
+  @impl true
+  def handle_call(:how, _from, state), do: {:reply, state.how, state}
 
   @impl true
   def handle_info({port, {:exit_status, status}}, %{port: port} = state) do

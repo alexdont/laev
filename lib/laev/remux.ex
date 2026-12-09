@@ -326,6 +326,47 @@ defmodule Laev.Remux do
   def valid_id?(id) when is_binary(id), do: id =~ ~r/^[a-f0-9]{16}$/
   def valid_id?(_), do: false
 
+  @doc """
+  What there is to play so far: `%{seconds: 8.0, segments: 2}`.
+
+  Read off the playlist, which is the only honest source for it — the segments
+  on disk are what a player can ask for.
+  """
+  def in_hand(id) do
+    pl = playlist(id)
+    durations = Regex.scan(~r/#EXTINF:([0-9.]+)/, pl, capture: :all_but_first)
+
+    %{
+      seconds: Enum.reduce(durations, 0.0, fn [s], total -> total + parse_seconds(s) end),
+      segments: length(durations)
+    }
+  end
+
+  @doc """
+  How this remux is being made: `:copy` when the video goes through untouched,
+  `:reencode` when it has to be converted, `:direct` for the fragmented-MP4
+  path, or nil when nothing here knows (a reused cache has no worker to ask).
+
+  The difference between a stream ready in a second and one that takes as long
+  as the machine takes, which is the most useful thing to say about a wait.
+  """
+  def how(id) do
+    case kind(id) do
+      :direct ->
+        :direct
+
+      _ ->
+        case Registry.lookup(@registry, id) do
+          [{pid, _}] -> GenServer.call(pid, :how, 2_000)
+          _ -> nil
+        end
+    end
+  rescue
+    _ -> nil
+  catch
+    _kind, _value -> nil
+  end
+
   @doc "Embedded subtitle tracks discovered in the remuxed file (list of %{lang, file})."
   def subtitles(id) do
     case Registry.lookup(@registry, id) do

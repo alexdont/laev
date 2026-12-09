@@ -83,6 +83,13 @@ defmodule Laev.Providers do
   # Resolve for probing, blocklist-aware: known-DMCA hashes skip RD (it
   # would 451 again) but still get tried on TorBox. New 451s only enter the
   # blocklist when TorBox can't play them either.
+  # What a progress watcher is told about one checked release: it played, or it
+  # did not and why. The reason is the caller's own — the same atoms it already
+  # turns into sentences.
+  defp checked({:ok, _stream}), do: :ok
+  defp checked({:error, reason}), do: {:bad, reason}
+  defp checked(other), do: {:bad, other}
+
   @doc """
   A probe, and where its time went: `{result, %{total_ms:, steps:, reused:}}`.
 
@@ -179,6 +186,11 @@ defmodule Laev.Providers do
   providers, reporting each outcome through `opts[:notify]` as
   `{:result, index, source, {:ok, stream} | {:error, reason}}`.
 
+  Pass `progress:` — a `Laev.Progress` — and the checking stage reports itself
+  through it: one `:checking` stage with how many are being checked, then a
+  `:checked` event per release with its result and where its time went. That is
+  the same stream the terminal draws its one line from.
+
   With `timings: true` each checked release is also reported as
   `{:timings, index, source, %{total_ms:, steps:, reused:}}` before its result
   — see `timed_probe/2`. Off by default, because a notify is a function
@@ -228,6 +240,9 @@ defmodule Laev.Providers do
     notify = Keyword.get(opts, :notify, fn _ -> :ok end)
     resolve_opts = [patience: 5] ++ Keyword.take(opts, [:episode, :season])
     timings? = Keyword.get(opts, :timings, false)
+    progress = Keyword.get(opts, :progress)
+
+    Laev.Progress.stage(progress, :checking, of: length(indexed_sources))
 
     indexed_sources
     |> Laev.Scope.async_stream(
@@ -238,6 +253,12 @@ defmodule Laev.Providers do
         # wrote, and handing it a message shape it has never seen is a crash in
         # their code, not a feature.
         if timings?, do: notify.({:timings, index, source, timings})
+
+        Laev.Progress.event(
+          progress,
+          :checked,
+          Map.merge(timings, %{hash: source.hash, name: source.name, result: checked(result)})
+        )
 
         notify.({:result, index, source, result})
       end,

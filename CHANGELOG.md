@@ -3,6 +3,78 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.61
+
+**One ordered stream of what a play is doing, for the terminal and for a web
+app alike — and the terminal now starts checking releases while a slow site is
+still answering.**
+
+### Laev.Progress
+
+Pressing play and waiting is four things in a row: finding releases, checking
+which of them a provider can serve, preparing a stream the player can read,
+and the first bytes. Every caller reconstructed those from different signals —
+the terminal from its own prints, a web app from `Laev.Sources`' return,
+`Laev.Providers`' notify, `Laev.Remux.await_ready/3`, and finally its own player —
+so no two callers could describe the same slow play in the same words, nor say
+*which* part was slow.
+
+The parts that know report it now. `Laev.Progress.new/1` takes a pid (events
+arrive as `{:laev_progress, event}`) or a function, and every event is one
+shape: `:event`, `:at_ms` since the play started, and what that event knows.
+
+    %{event: :stage,   at_ms: 0,    stage: :searching, indexers: 4}
+    %{event: :found,   at_ms: 812,  releases: 8, late: 2}
+    %{event: :stage,   at_ms: 820,  stage: :checking, of: 8}
+    %{event: :checked, at_ms: 2310, hash: "…", result: :ok, total_ms: 1490,
+                       steps: %{add: 641, info: 85, links: 700}}
+    %{event: :stage,   at_ms: 2320, stage: :preparing, how: :copy}
+    %{event: :ready,   at_ms: 3380, seconds: 8.0, segments: 2}
+    %{event: :stage,   at_ms: 3390, stage: :playing}
+
+One shape rather than six tuples, because a caller drawing a card matches once
+and reads the rest — and because an event laev learns later does not then break
+a caller matching on the ones it knows. `nil` is a valid progress and does
+nothing, so the code that reports does not have to know whether anybody is
+listening, and a sink that raises is the watcher's problem rather than the
+play's.
+
+`Laev.Sources.search/2` and `anime_episode_search/3` take `progress:` and
+report the searching stage and what it came to, stragglers included.
+`Laev.Providers.probe_sources/2` reports the checking stage and every release
+in it, carrying the per-step timings from 0.1.59. `Laev.Playback.browser_source/3`
+and `ready/4` report preparing and ready — with `how:` from
+`Laev.Remux.how/1`, which is the difference between a stream ready in a second
+(`:copy`) and one that takes as long as the machine takes (`:reencode`), and
+`Laev.Remux.in_hand/1` saying how much film there is.
+
+### The line
+
+`Laev.Progress.Line` folds that stream into one sentence:
+
+    searching 0.8s · 8 releases · checked 8 in 1.5s (3 unplayable) · preparing (copy) 1.0s · ▶
+
+A pure fold — no terminal, no clock of its own — so a page wanting the same
+figures in a loading card reads them off the same struct. A stage that never
+happened is absent rather than reported as instant: a release already in the
+account needs no preparing, and "preparing 0.0s" would be a small lie about a
+real play. The terminal says the line before the player opens; `LAEV_PROGRESS=on`
+prints every event as it arrives instead.
+
+### The terminal starts sooner
+
+With the stream to explain it, laev's own anime search now answers as soon as
+the quick sites have (1.5 s) and takes the slow ones as they arrive —
+`probe_and_pick/5` folds late arrivals into the list before it chooses its next
+page, so starting sooner costs nothing in sources. Measured on *Frieren*
+episode 3 with a Kitsu id: **1,516 ms and a full page of 40 releases**, against
+waiting for the slowest site.
+
+And when the quick sites found *nothing*, it waits instead — measured without a
+Kitsu id, where Torrentio contributes nothing and all three text queries were
+still running at the window. Answering early with an empty list would have
+ended the play with the releases a second away.
+
 ## 0.1.60
 
 **The same Watchlist was a different length on every machine, and a local cache
