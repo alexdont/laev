@@ -3,6 +3,50 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.60
+
+**Picking a season crashed the app, and had done for six weeks.**
+
+Choosing any entry from the anime season list took laev down:
+
+```
+Kernel pid terminated (application_controller)
+  {application_start_failure,laev,{bad_return,{{Laev.Application,start,[normal,[]]},
+    {EXIT,{function_clause,[{Access,get,[{nil,%{title: "Tensei Shitara Ken Deshita 2nd Season", …}},:mal_id,nil]}
+```
+
+`pick/7` returns the item you chose — until it is given keys to expect, when it
+returns `{key, item}` instead, with a nil key for plain enter. On 2026-10-24
+`ctrl-w` was added to the anime entry picker and the clause reading its answer
+was left as it was, from when a bare item was all it could return. So enter
+handed `{nil, entry}` to code that asked it for `[:mal_id]`, and `Access.get/3`
+has no clause for a tuple.
+
+Every anime with more than one entry on Kitsu or AniList, which is most of them
+— *Reincarnated as a Sword* has two, *Frieren* six. What hid it for six weeks is
+that resuming an episode never opens that picker: it re-matches the entry it
+stored, so the crash needed somebody to start a show from the beginning.
+
+**The Completed menu had the same bug**, found by the test written for the
+first: enter on a row called `watch_again({nil, row})`, which has no clause for
+a tuple either. Beside it sat a `:more ->` clause from before the shape changed,
+which could never have matched.
+
+So there is a test that reads `cli.ex` and fails if any picker given expect keys
+binds its answer to a plain variable and then uses it as though it were an item.
+It allows what is deliberate — `nil ->` for esc, and a clause that ignores what
+it matched, which is how the stats list says enter does nothing on a row. It is
+an unusual test to write, and it caught a live second instance within a minute
+of being written.
+
+### `laev update` with nothing to update
+
+It printed "already up to date — nothing to do" and left you at a shell prompt.
+Nobody types `laev update` in order to arrive back at a prompt — the hand-off
+after a real update has always known that — so with nothing to install it now
+starts laev. Piped or scripted it still reports the JSON and opens nothing,
+which is what a script asked for.
+
 ## 0.1.59
 
 **A search waited for its slowest site, a probe's answer could sit unnoticed

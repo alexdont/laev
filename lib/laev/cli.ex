@@ -1913,9 +1913,6 @@ defmodule Laev.CLI do
         {nil, :more} ->
           completed_menu(shown + @completed_page, shown)
 
-        :more ->
-          completed_menu(shown + @completed_page, shown)
-
         {"ctrl-o", :more} ->
           completed_menu(shown, initial)
 
@@ -1923,7 +1920,13 @@ defmodule Laev.CLI do
           open_completed(row)
           completed_menu(shown, Enum.find_index(items, &(&1 == row)) || 0)
 
-        row ->
+        # Plain enter, written out: with keys to expect, `pick/7` hands back
+        # `{key, item}`, and `watch_again/1` takes a row. This clause read
+        # `row ->` and gave it the tuple, which has no clause and took the app
+        # down — the same way the anime entry picker did. There was a bare
+        # `:more ->` beside it too, from before the shape changed, which could
+        # not match a tuple and so could never run.
+        {nil, row} ->
           watch_again(row)
       end
     end
@@ -2809,7 +2812,15 @@ defmodule Laev.CLI do
         browse(entry_page_url(entry))
         pick_anime_entry(name, results, Enum.find_index(results, &(&1 == entry)) || 0)
 
-      anime ->
+      # Plain enter. Written out rather than left to a catch-all, because a
+      # catch-all here is what broke it: `pick/7` returns the item itself, but
+      # the moment it is given `expect` keys it returns `{key, item}` instead —
+      # and this clause used to read `anime ->`, from before there were any
+      # keys to expect. So selecting a season handed `{nil, entry}` to
+      # `kitsu_selected/1`, which asked a tuple for `[:mal_id]`, and the whole
+      # app went down on `Access.get/3`. Every anime with more than one entry,
+      # which is most of them.
+      {nil, anime} ->
         kitsu_selected(anime)
     end
   end
@@ -8271,10 +8282,18 @@ defmodule Laev.CLI do
       Laev.UpdateCheck.fetch_latest() ||
         die("couldn't reach GitHub releases — try again later")
 
-    if Version.compare(current, latest) != :lt do
-      IO.puts(:stderr, "already up to date — nothing to do")
-      unless tty?(), do: IO.puts(Jason.encode!(%{updated: false, version: current}))
-      System.halt(0)
+    case update_action(current, latest, tty?()) do
+      :launch ->
+        IO.puts(:stderr, "already on v#{current} — starting…")
+        main_menu()
+        System.halt(0)
+
+      :report ->
+        IO.puts(Jason.encode!(%{updated: false, version: current}))
+        System.halt(0)
+
+      :install ->
+        :ok
     end
 
     asset =
@@ -8319,6 +8338,23 @@ defmodule Laev.CLI do
           "couldn't replace #{bin} (#{inspect(reason)}) — that location isn't writable. " <>
             "Reinstall to ~/.local/bin (see the README) so updates don't need sudo."
         )
+    end
+  end
+
+  @doc """
+  What `laev update` should do, having found out what the latest release is.
+
+  `:install` when there is a newer one. Otherwise `:launch` in a terminal —
+  somebody who types `laev update` wants to be watching something, and
+  "already up to date — nothing to do" then left them at a shell prompt to type
+  `laev` themselves. Piped or scripted it stays `:report`: a line of JSON and
+  nothing opened, which is what a script asked for.
+  """
+  def update_action(current, latest, tty?) do
+    cond do
+      Version.compare(current, latest) == :lt -> :install
+      tty? -> :launch
+      true -> :report
     end
   end
 
