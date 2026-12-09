@@ -5,7 +5,44 @@ Earlier releases are described in full at
 
 ## 0.1.60
 
-**Picking a season crashed the app, and had done for six weeks.**
+**The same Watchlist was a different length on every machine, and a local cache
+decided which rows existed.**
+
+A Mac showed a shorter Watchlist than the laptop beside it and the web app,
+which agreed with each other. Nothing was wrong with sync: all eleven
+collections were identical. What differed was `anime-map.json`, the community
+cross-id list that says which TMDB title a MyAnimeList entry is.
+
+That file is a cache — local, per machine, not synced — and until now **the
+stats page was the only thing in laev that ever fetched it**. The Watchlist
+resolved every anime through it, and when it could not, the row was dropped
+*silently*. So on a machine where stats had never been opened there was no map
+at all, and every anime disappeared from the Watchlist without a word.
+
+Measured on a real account, with the map moved aside: **48 rows and no anime,
+against 84 rows and 36 anime** with it. That is the whole of the reported
+symptom.
+
+Three things, because any one of them alone leaves the list a matter of what
+each machine happens to have cached:
+
+* **A row no longer depends on the map.** The title, the progress and the
+  status all come from the anime list, which *is* synced; only the poster, the
+  year and the TMDB title behind the row come from the map. So an anime it
+  cannot place is drawn from what is known rather than left out. An anime
+  nothing is known about but its id — marks against it and no answer from
+  MyAnimeList — gets a row too, because marks mean somebody is watching it.
+* **The Watchlist keeps the map current**, in the background, when it is
+  missing or a month old: at most once an hour per node, never while a page is
+  drawing, and `config :laev, refresh_anime_map: false` for a host that would
+  rather do it itself.
+* **A row that cannot be built says so.** `gather/3` dropped two kinds of
+  failure without a word: a build that outlived its twenty seconds, and — worse
+  — one that *raised*, which took the whole page down with it, since the tasks
+  are linked. A raise is now caught where it happens, both are counted, and the
+  page says "2 titles could not be read — the list is short by that many".
+
+### Picking a season crashed the app, and had done for six weeks.**
 
 Choosing any entry from the anime season list took laev down:
 

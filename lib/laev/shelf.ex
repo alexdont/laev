@@ -128,30 +128,83 @@ defmodule Laev.Shelf do
       []
     else
       cards = load_cards(card_keys(shows, anime, loose), report)
+      if anime != [], do: refresh_anime_map_later()
 
       # Anime ordered after the shows, and ordered among themselves already — the
       # index continues across both so one sort keeps the whole page in order.
       anime_rows =
         anime
         |> Enum.with_index(length(shows))
-        |> gather(fn {{mal_id, entry}, order} ->
-          unfinished_anime_title({mal_id, entry}, Map.get(marks, mal_id, 0), order, cards)
-        end)
+        |> gather(
+          fn {{mal_id, entry}, order} ->
+            unfinished_anime_title({mal_id, entry}, Map.get(marks, mal_id, 0), order, cards)
+          end,
+          report
+        )
 
       loose_rows =
         loose
         |> Enum.with_index(length(shows) + length(anime))
-        |> gather(fn {entry, order} -> unfinished_resume_title(entry, order, cards) end)
+        |> gather(fn {entry, order} -> unfinished_resume_title(entry, order, cards) end, report)
 
       shows
       |> Enum.with_index()
-      |> gather(fn {{{type, id}, seasons}, order} -> unfinished_title(type, id, seasons, order, cards) end)
+      |> gather(
+        fn {{{type, id}, seasons}, order} -> unfinished_title(type, id, seasons, order, cards) end,
+        report
+      )
       |> Enum.concat(anime_rows)
       |> Enum.concat(loose_rows)
       |> remember_aired_seasons()
       |> divide_sections()
     end
   end
+
+  # At most one attempt an hour per machine, however many pages ask.
+  @map_refresh_gap 3600
+  @map_refresh_mark {__MODULE__, :anime_map_refreshed_at}
+
+  # Fetch the cross-id list if it is missing or a month old — afterwards, in the
+  # background.
+  #
+  # Only the stats page ever fetched it, so a machine where stats had never
+  # been opened had no map, and before `unfinished_anime_title/4` learned to
+  # draw a row without one that meant no anime on the Watchlist at all. The
+  # rows no longer depend on it; what it still buys is their posters, their
+  # years and the TMDB title behind them, which is worth having by the next
+  # time the page is opened and not worth a pause now.
+  #
+  # Nothing is reported while it runs: this is after the page has drawn, and a
+  # line printed then lands on top of a picker.
+  defp refresh_anime_map_later do
+    if claim_map_refresh?(), do: Laev.Scope.spawn(fn -> Laev.AnimeMap.ensure() end)
+    :ok
+  rescue
+    _ -> :ok
+  end
+
+  @doc """
+  Take the slot for fetching the cross-id list, if it is free.
+
+  True at most once an hour per machine, and never when a host has said not to
+  — so a page that asks twice has already answered, and eight pages at once
+  pull 7.5MB once between them rather than eight times.
+  """
+  def claim_map_refresh? do
+    now = System.os_time(:second)
+
+    if fetching?() and now - :persistent_term.get(@map_refresh_mark, 0) > @map_refresh_gap do
+      :persistent_term.put(@map_refresh_mark, now)
+      true
+    else
+      false
+    end
+  end
+
+  # `config :laev, :refresh_anime_map, false` for a host that would rather fetch
+  # the cross-id list on its own schedule — and for the test suite, where
+  # drawing a page is not a reason to pull 7.5MB off GitHub.
+  defp fetching?, do: Application.get_env(:laev, :refresh_anime_map, true)
 
   # Every TMDB title the page is about to draw.
   defp card_keys(shows, anime, loose) do
@@ -223,13 +276,57 @@ defmodule Laev.Shelf do
 
   # Build rows in parallel, keeping the ones that came back: a title TMDB could
   # not be reached for is a row missing, not a page that fails.
-  defp gather(items, build) do
-    items
-    |> Laev.Scope.async_stream(build, max_concurrency: 8, timeout: 20_000, on_timeout: :kill_task)
-    |> Enum.flat_map(fn
-      {:ok, row} when is_map(row) -> [row]
-      _ -> []
-    end)
+  # Build every row at once, and say so when one could not be built.
+  #
+  # Two ways a row went missing, and neither of them said anything. A build
+  # that outlived the timeout was killed and dropped, which left the page
+  # quietly shorter — the hardest kind of wrong list to notice, because there
+  # is nothing wrong with the rows that *are* there. And a build that *raised*
+  # was worse than dropped: the tasks are linked, so it took the whole page
+  # down with it.
+  #
+  # So a raise is caught where it happens and counted like a timeout, and the
+  # count is reported. A row that returns nil is a different thing again: that
+  # is a build deciding there is nothing to draw, which `unfinished_title/5`
+  # does when it marks a concluded show off.
+  @doc false
+  def gather(items, build, report) do
+    {rows, lost} =
+      items
+      |> Laev.Scope.async_stream(safely(build), max_concurrency: 8, timeout: 20_000, on_timeout: :kill_task)
+      |> Enum.reduce({[], 0}, fn
+        {:ok, row}, {rows, lost} when is_map(row) -> {[row | rows], lost}
+        {:ok, {:lost, reason}}, {rows, lost} -> {rows, lost + 1} |> tap(fn _ -> log_lost(reason) end)
+        {:ok, _nothing_to_draw}, {rows, lost} -> {rows, lost}
+        {:exit, reason}, {rows, lost} -> {rows, lost + 1} |> tap(fn _ -> log_lost(reason) end)
+      end)
+
+    if lost > 0 do
+      report.("#{lost} #{if lost == 1, do: "title", else: "titles"} could not be read — " <>
+        "the list is short by that many (see #{Laev.Log.path()})")
+    end
+
+    Enum.reverse(rows)
+  end
+
+  # A row that cannot be built is one row. The tasks are linked to the page, so
+  # without this the exception arrives as the page's own and nothing is drawn at
+  # all — which is how a single bad card could empty the Watchlist.
+  defp safely(build) do
+    fn item ->
+      try do
+        build.(item)
+      rescue
+        error -> {:lost, error}
+      catch
+        kind, value -> {:lost, {kind, value}}
+      end
+    end
+  end
+
+  defp log_lost(reason) do
+    require Logger
+    Logger.warning("shelf: a row could not be built: #{inspect(reason)}")
   end
 
   # The same shape every other title list uses, so enter plays it and ctrl-w,
@@ -475,19 +572,53 @@ defmodule Laev.Shelf do
   # the 3rd" to choose between.
   defp unfinished_anime_title({mal_id, nil}, watched, order, cards) do
     # Never imported, so nothing is known about it yet — one request, here, where
-    # the page is already fetching and says so.
+    # the page is already fetching and says so. A request that fails leaves the
+    # row with its id and nothing else, which is still a row: see below.
     case Laev.Anime.learn(mal_id) do
       %{} = learned -> unfinished_anime_title({mal_id, learned}, watched, order, cards)
-      _ -> nil
+      _ -> unplaceable_anime_row(mal_id, watched, order)
     end
   end
 
   defp unfinished_anime_title({mal_id, anime}, watched, order, cards) do
+    # The cross-id list says which TMDB title a MyAnimeList entry is. It is a
+    # local file, it is not synced, and nothing but the stats page ever fetches
+    # it — so "the map doesn't know" says nothing about the anime and
+    # everything about this machine. Dropping the row for it made the same
+    # account's Watchlist a different length on every device: a Mac that had
+    # never opened stats had no map at all, so *every* anime vanished from it
+    # while the laptop beside it showed them.
+    #
+    # So the row is drawn from what the list itself knows — which is the title,
+    # the progress and the status, all of it synced. Only the poster and the
+    # year come from TMDB, and a row without them is still the row.
     case Laev.AnimeMap.tmdb(mal_id) do
       {type, tmdb_id, _season} -> anime_row(anime, mal_id, type, tmdb_id, watched, order, cards)
       {type, tmdb_id} -> anime_row(anime, mal_id, type, tmdb_id, watched, order, cards)
-      _ -> nil
+      _ -> anime_row(anime, mal_id, nil, nil, watched, order, cards)
     end
+  end
+
+  # Nothing known but the id: no entry in the list and no answer from
+  # MyAnimeList. Said out loud rather than left out, because an anime with
+  # marks against it is something being watched whatever else is missing.
+  defp unplaceable_anime_row(mal_id, watched, order) do
+    %{
+      id: nil,
+      type: nil,
+      mal_id: mal_id,
+      title: "MyAnimeList ##{mal_id}",
+      year: nil,
+      poster: nil,
+      overview: nil,
+      vote: nil,
+      popularity: nil,
+      held: false,
+      caught_up: false,
+      note: if(watched > 0, do: " · #{watched} watched", else: ""),
+      watched_at: 0,
+      order: order
+    }
   end
 
   defp anime_row(anime, mal_id, type, tmdb_id, watched, order, cards) do

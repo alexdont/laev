@@ -205,6 +205,21 @@ config :laev, quiet_logger: false   # never touch my logger
 config :laev, quiet_logger: true    # take it over, and log to ~/.laev/laev.log
 ```
 
+**One file laev fetches for itself.** Which MyAnimeList entry is which TMDB
+title comes from a community cross-id list, kept in `anime-map.json` beside the
+rest of a scope's state. It is not part of sync — it is a cache, and every
+machine fetches its own — and the Watchlist refreshes it in the background when
+it is missing or a month old, at most once an hour per node. A host that would
+rather fetch it on its own schedule can say so:
+
+```elixir
+config :laev, refresh_anime_map: false
+```
+
+Nothing waits on it either way: a row is drawn from the list's own title and
+progress, and the map only adds the poster, the year and the TMDB title behind
+it.
+
 ## Configure
 
 Run `laev setup` — an interactive wizard that asks for your two keys,
