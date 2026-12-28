@@ -133,11 +133,22 @@ laev doctor     # every binary, key and service laev talks to, with latencies
 ```
 
 Video goes through WSLg rather than the laptop's decoder: 1080p is comfortable
-on an ordinary machine, 4K and HEVC are not. Pointing laev at the *Windows*
-mpv instead would play smoothly, but laev hands its player file paths — the
-position script, the fetched subtitles — that a Windows binary cannot read, so
-resume, intro-skipping and remembered audio tracks would quietly stop working.
-Translating those paths is a small change nobody has needed yet.
+on an ordinary machine, 4K and HEVC are not. For the files WSLg struggles with,
+point laev at the **Windows** mpv instead — it decodes on the GPU, and laev
+translates the paths it hands a player (the position script, the fetched
+subtitles) into ones Windows can read, so resume, intro-skipping and remembered
+audio tracks keep working:
+
+```sh
+# whichever it is on her machine:
+laev config   # → LAEV_MPV_BIN, or:
+echo 'LAEV_MPV_BIN=/mnt/c/Program Files/mpv/mpv.exe' >> ~/.config/laev/config
+```
+
+Without it, laev uses the Linux mpv when there is one and falls back to the
+Windows `mpv.exe` on PATH when there is not — so a laptop that already had mpv
+on the Windows side plays without being told anything. `LAEV_MPV_BIN` stays on
+the machine it was typed on; sync never carries it.
 
 **macOS (Apple Silicon)** — untested build, feedback welcome:
 

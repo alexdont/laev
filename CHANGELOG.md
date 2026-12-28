@@ -3,6 +3,35 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.63
+
+**The Windows mpv can play for laev now, and still be told what it played.**
+
+WSL2 runs laev as the Linux build and everything works — until the video is 4K
+or HEVC, where WSLg has no decoder to spare. The player worth reaching for
+there is the Windows mpv, which until now could play a film and teach laev
+nothing from it: a play carries eight or so file paths, and to `mpv.exe`
+`/home/you/.laev/positions/movie-863` is nonsense. Nothing errors, either —
+nothing asks the player whether it loaded the script — so resume,
+intro-skipping, remembered audio tracks and watch time would all have gone
+quietly missing.
+
+`Laev.WSL` translates them on the way out with `wslpath`, and only when both
+halves are true: laev is inside WSL *and* the player is a Windows binary. A
+Linux mpv under WSL wants the paths it was given.
+
+What counts as a path is a leading `/` and nothing cleverer, so
+`laev-key=movie-863`, `--start=1847` and `--hwdec=auto-safe` come through
+untouched — and an option added later that carries one needs nothing doing
+here.
+
+Which mpv: `LAEV_MPV_BIN` when it is set, else the one on PATH, and under WSL
+— failing both — the Windows `mpv.exe`. A Windows laptop often has mpv already
+and no Linux copy at all, and "mpv is not installed" would be wrong there; it
+is installed, on the other side of the same machine. `LAEV_MPV_BIN` is
+unsynced, because a path to a Windows player means nothing anywhere but the
+machine it was typed on.
+
 ## 0.1.62
 
 **An anime you had watched every episode of stayed in the active Watchlist for

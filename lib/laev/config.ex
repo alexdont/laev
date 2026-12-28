@@ -16,6 +16,7 @@ defmodule Laev.Config do
     "LAEV_LANG" => :lang,
     "LAEV_SUBS" => :subs_lang,
     "LAEV_MPV_ARGS" => :mpv_args,
+    "LAEV_MPV_BIN" => :mpv_bin,
     "LAEV_PLAYER" => :player,
     "LAEV_POSTERS" => :posters,
     "LAEV_SKIP" => :skip,
@@ -51,10 +52,12 @@ defmodule Laev.Config do
 
   # What travels with a laev key. Everything configurable except the sync
   # settings themselves — which are what bootstraps the restore, so carrying
-  # them would be circular — and the two machine-specific ones, since another
-  # computer has neither the same download directory nor the same mpv flags.
+  # them would be circular — and the machine-specific ones, since another
+  # computer has neither the same download directory nor the same mpv flags,
+  # and a path to a Windows mpv is meaningless everywhere but the machine it
+  # was typed on.
   @unsynced ~w(LAEV_SYNC_URL LAEV_SYNC_TOKEN LAEV_SYNC_AUTO LAEV_SYNC_LIVE LAEV_SYNC_KEYS
-               LAEV_DOWNLOAD_DIR LAEV_MPV_ARGS)
+               LAEV_DOWNLOAD_DIR LAEV_MPV_ARGS LAEV_MPV_BIN)
 
   @doc "Config keys that a laev key carries between machines."
   def syncable_keys, do: Map.keys(@keys) -- @unsynced

@@ -51,7 +51,7 @@ defmodule Laev.Player do
   end
 
   defp open_mpv(url, extra_args) when is_binary(url) and is_list(extra_args) do
-    case System.find_executable("mpv") do
+    case mpv_binary() do
       nil ->
         {:error, "mpv is not installed or not on the server's PATH"}
 
@@ -67,11 +67,36 @@ defmodule Laev.Player do
         System.cmd(
           "sh",
           ["-c", ~s("$@" >/dev/null 2>&1 &), "sh", bin] ++
-            @mpv_defaults ++ lang_args() ++ user_args ++ extra_args ++ [url]
+            Laev.WSL.host_args(
+              @mpv_defaults ++ lang_args() ++ user_args ++ extra_args,
+              bin
+            ) ++ [url]
         )
 
         :ok
     end
+  end
+
+  # Which mpv: the one named in the settings, else the one on PATH — and under
+  # WSL, failing both of those, the Windows one.
+  #
+  # A Linux mpv is preferred where there is one: it reads the paths laev gives
+  # it as they are, and the Windows one needs them translated (`Laev.WSL`).
+  # But a Windows laptop often has mpv already and no Linux copy at all, and
+  # "mpv is not installed" would be wrong there — it is installed, on the other
+  # side of the same machine.
+  defp mpv_binary do
+    case Laev.Scope.get(:mpv_bin) do
+      path when is_binary(path) and path != "" ->
+        path
+
+      _ ->
+        System.find_executable("mpv") || windows_mpv()
+    end
+  end
+
+  defp windows_mpv do
+    if Laev.WSL.inside?(), do: System.find_executable("mpv.exe")
   end
 
   defp open_vlc(ctx, url, extra_args) do
@@ -84,7 +109,11 @@ defmodule Laev.Player do
         # built, from the same saved position.
         {args, _resume_at, tracking} = Laev.VLC.launch_args(ctx, extra_args)
 
-        System.cmd("sh", ["-c", ~s("$@" >/dev/null 2>&1 &), "sh", bin] ++ args ++ [url])
+        System.cmd(
+          "sh",
+          ["-c", ~s("$@" >/dev/null 2>&1 &), "sh", bin] ++ Laev.WSL.host_args(args, bin) ++ [url]
+        )
+
         Laev.VLC.track(ctx, tracking)
         :ok
     end
