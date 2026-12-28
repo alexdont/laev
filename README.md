@@ -108,15 +108,36 @@ curl -Lo laev https://github.com/alexdont/laev/releases/latest/download/laev_lin
 chmod +x laev && mkdir -p ~/.local/bin && mv laev ~/.local/bin/
 ```
 
-**Windows** — use WSL2 (the built-in Ubuntu console; Windows 11 or updated
-Windows 10, so mpv opens as a regular window via WSLg). Then it's exactly the
-Linux install:
+**Windows** — use WSL2, the Ubuntu console Windows ships with: laev runs there
+as the Linux build, unchanged. On a laptop that has never had it, from
+PowerShell as administrator:
+
+```powershell
+wsl --install     # reboot when it says so; Ubuntu then asks for a username
+```
+
+Windows 11, or Windows 10 up to date, so that mpv opens as an ordinary window
+through WSLg. Then it is exactly the Linux install — `apt update` first,
+because a fresh Ubuntu has no package lists and `apt install` otherwise fails
+looking for them:
 
 ```sh
-sudo apt install -y mpv fzf chafa
+sudo apt update && sudo apt install -y mpv fzf chafa
 curl -Lo laev https://github.com/alexdont/laev/releases/latest/download/laev_linux_x86_64
 chmod +x laev && mkdir -p ~/.local/bin && mv laev ~/.local/bin/
+# Ubuntu puts ~/.local/bin on PATH at login, but only if it already existed —
+# so for this session, say so yourself:
+export PATH="$HOME/.local/bin:$PATH"
+laev setup      # the two keys, checked against the real services
+laev doctor     # every binary, key and service laev talks to, with latencies
 ```
+
+Video goes through WSLg rather than the laptop's decoder: 1080p is comfortable
+on an ordinary machine, 4K and HEVC are not. Pointing laev at the *Windows*
+mpv instead would play smoothly, but laev hands its player file paths — the
+position script, the fetched subtitles — that a Windows binary cannot read, so
+resume, intro-skipping and remembered audio tracks would quietly stop working.
+Translating those paths is a small change nobody has needed yet.
 
 **macOS (Apple Silicon)** — untested build, feedback welcome:
 
