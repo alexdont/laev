@@ -18,8 +18,8 @@ defmodule Laev.Doctor do
            retry: false,
            receive_timeout: @check_timeout
          ) do
-      {:ok, %{status: 200, body: %{"username" => user} = body}} ->
-        {:ok, Enum.join([user, body["type"] || "?", days_left(body["expiration"])], " · ")}
+      {:ok, %{status: 200, body: %{"username" => _user} = body}} ->
+        rd_verdict(body)
 
       {:ok, %{status: 401}} ->
         {:error, "token rejected (401)"}
@@ -34,6 +34,47 @@ defmodule Laev.Doctor do
         {:error, "unreachable: #{inspect(reason)}"}
     end
   end
+
+  @doc """
+  What a Real-Debrid account's own answer amounts to.
+
+  200 is not the same as "can play something": Real-Debrid answers for a lapsed
+  account as readily as a paid one — same endpoint, same shape, `type` reading
+  "free" and an expiry in the past. laev read the status, called the
+  subscription fine, and then collected a 403 from every unrestrict, which to
+  the user is fifty broken releases rather than one expired plan.
+
+  So the answer is read rather than its status. The words matter as well as the
+  verdict: `Laev.Account` tells an expired plan from an unreachable network by
+  them.
+  """
+  def rd_verdict(body) do
+    detail =
+      Enum.join([body["username"], body["type"] || "?", days_left(body["expiration"])], " · ")
+
+    if premium?(body), do: {:ok, detail}, else: {:error, "not premium — #{detail}"}
+  end
+
+  @doc """
+  Can this Real-Debrid account actually serve a file?
+
+  It says so twice, and the second half matters: an account whose last day has
+  passed still reads `premium` while its unrestricts have already started
+  failing with 403.
+  """
+  def premium?(body) do
+    String.downcase(to_string(body["type"] || "")) == "premium" and seconds_left(body) > 0
+  end
+
+  defp seconds_left(%{"expiration" => expiration}) when is_binary(expiration) do
+    case DateTime.from_iso8601(expiration) do
+      {:ok, at, _offset} -> DateTime.diff(at, DateTime.utc_now())
+      _ -> 1
+    end
+  end
+
+  # No expiry in the answer is not a reason to call an account expired.
+  defp seconds_left(_body), do: 1
 
   defp days_left(expiration) when is_binary(expiration) do
     case DateTime.from_iso8601(expiration) do

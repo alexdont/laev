@@ -104,8 +104,18 @@ defmodule Laev.Account do
       else: {:expired, Enum.join(rejections, "; ")}
   end
 
-  defp rejection?(detail) when is_binary(detail), do: detail =~ ~r/\b(401|403|rejected|locked|not premium)\b/
-  defp rejection?(_detail), do: false
+  @doc """
+  Is this what a provider says when it has answered, and the answer is no?
+
+  The difference between an expired plan and an unreachable network, read off
+  the words the check came back with — which is a coupling worth naming: these
+  are `Laev.Doctor`'s phrasings, and a test holds the two together so a
+  reworded check cannot quietly turn "not premium" into "could not be checked".
+  """
+  def rejection?(detail) when is_binary(detail),
+    do: detail =~ ~r/\b(401|403|rejected|locked|not premium)\b/
+
+  def rejection?(_detail), do: false
 
   defp token(:rd), do: Laev.Scope.get(:rd_token)
   defp token(:torbox), do: Laev.Scope.get(:torbox_api_key)

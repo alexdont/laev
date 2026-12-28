@@ -2155,7 +2155,7 @@ defmodule Laev.CLI do
   # lapsed subscription is the explanation for everything that would go wrong
   # next, and the best moment to learn it is before trying.
   defp print_subscription_status do
-    case Laev.Account.blocked() do
+    case subscription_state() do
       {:expired, detail} ->
         IO.puts(
           :stderr,
@@ -2164,6 +2164,29 @@ defmodule Laev.CLI do
 
       _ ->
         :ok
+    end
+  end
+
+  # What is known, and if nothing is yet, two seconds of asking.
+  #
+  # `Laev.Account.warm/0` runs at boot, but it is a network call and the menu
+  # does not wait for it — so on the launch that matters, the one where the
+  # plan ran out overnight, there was nothing cached to say. Then the first
+  # thing the user heard about it was a play where every release came back
+  # unplayable, which reads as fifty broken releases rather than one expired
+  # subscription.
+  defp subscription_state do
+    case Laev.Account.blocked() do
+      {:expired, _detail} = expired ->
+        expired
+
+      _ ->
+        task = Laev.Scope.async(fn -> Laev.Account.ensure() end)
+
+        case Task.yield(task, 2_000) || Task.shutdown(task, :brutal_kill) do
+          {:ok, status} -> status
+          _ -> :unknown
+        end
     end
   end
 

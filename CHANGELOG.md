@@ -3,6 +3,35 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.65
+
+**A subscription that ran out said nothing, then failed fifty times.**
+
+Real-Debrid answers for a lapsed account as readily as a paid one: same
+endpoint, same shape, 200, `type` reading "free" and an expiry in the past. laev
+read the status, called the subscription fine, and went on to collect a 403
+from every unrestrict — which to the user is fifty broken releases rather than
+one expired plan. The launch notice for exactly this already existed and never
+fired, because nothing had decided the plan was over.
+
+So the answer is read rather than its status: a plan can serve a file when
+Real-Debrid says `premium` **and** its expiry is still ahead, which the day it
+runs out is not. An answer with no expiry in it, or one laev cannot parse, is
+*not* called expired — being unsure has never been a reason here to refuse to
+play something.
+
+And the menu asks, rather than only reporting what was already known.
+`Laev.Account.warm/0` runs at boot, but it is a network call and the menu does
+not wait for it, so on the launch that matters — the one after the plan ran out
+overnight — there was nothing cached to say. It now waits up to two seconds for
+an answer, as the update check already does.
+
+One coupling is now held by a test rather than by hope: `Laev.Doctor` writes
+the words ("not premium — …") and `Laev.Account` reads them to tell an expired
+plan from an unreachable network. A reworded check would otherwise have turned
+"your plan ran out" into "could not be checked", which laev deliberately does
+not block on.
+
 ## 0.1.64
 
 **A shelf of eighty titles read the whole account eighty times.**
