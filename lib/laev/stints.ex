@@ -212,9 +212,37 @@ defmodule Laev.Stints do
 
   defp read_log(path) do
     case File.read(path) do
-      {:ok, body} -> body |> String.split("\n", trim: true) |> Enum.flat_map(&parse/1)
-      _ -> []
+      {:ok, body} ->
+        body |> String.split("\n", trim: true) |> Enum.flat_map(&parse/1) |> dedupe()
+
+      _ ->
+        []
     end
+  end
+
+  # The other half of the same damage, which splitting a fused line exposes
+  # rather than causes.
+  #
+  # A fused line holds the line before it *and* the rewritten one, and the
+  # rewritten one is the tail the next tick tried to extend — found unreadable,
+  # so appended instead. The same tick is then on two lines:
+  #
+  #     1793401350 movie-1765072 5 | 1793450449 movie-1283515 1
+  #                                  1793450449 movie-1283515 1 | 1793460753 …
+  #
+  # Reading both counts it twice. A time and a key identify a tick — the writer
+  # extends a line rather than adding a second one for the same second and the
+  # same title, so two of them are one thing seen twice, and the longer is the
+  # one that was written last. Only within one device's log: two machines
+  # cannot write the same second about the same title, and if they somehow did,
+  # that would be two facts rather than one.
+  defp dedupe(ticks) do
+    ticks
+    |> Enum.reduce(%{}, fn {at, key, seconds}, acc ->
+      Map.update(acc, {at, key}, seconds, &max(&1, seconds))
+    end)
+    |> Enum.map(fn {{at, key}, seconds} -> {at, key, seconds} end)
+    |> Enum.sort_by(fn {at, _key, _seconds} -> at end)
   end
 
   # A line laev did not write, or wrote half of when something was killed, is

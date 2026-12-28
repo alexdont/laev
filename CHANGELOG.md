@@ -43,6 +43,22 @@ about what that does and does not fix: the part that grows with the library
 still grows, at roughly **1.2 MiB at twice this size** — the batching is what
 keeps that from mattering, not the shrinking.
 
+**And one second of a film, counted twice.** Before the writer was fixed, a
+tick that extended the last line could fuse onto the line before it. Splitting
+those apart on the way in was already done — but a fused line holds the line
+before it *and* the rewritten one, and the rewritten one is the tail the next
+tick tried to extend, found unreadable, and appended instead. So the same tick
+sat on two lines and was read twice:
+
+    1793401350 movie-1765072 5 | 1793450449 movie-1283515 1
+                                 1793450449 movie-1283515 1 | 1793460753 …
+
+A time and a title identify a tick — the writer extends a line rather than
+adding a second one for the same second and the same title — so two of them are
+one thing seen twice, and the longer is the one written last. Only ever within
+one device's log: two machines cannot write the same second about the same
+title, and if they somehow did, that would be two facts rather than one.
+
 ## 0.1.69
 
 **Home went back one page.**

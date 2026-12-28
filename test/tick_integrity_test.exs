@@ -153,6 +153,64 @@ defmodule Laev.TickIntegrityTest do
 
   # The merge reads the tail, truncates it and writes it back. Two of those at
   # once could both read the same tail and the second could overwrite the first.
+  describe "a log that was damaged before the writer was fixed" do
+    # Three lines copied from a real log, damage and all: a fused line holds
+    # the line before it and the rewritten one, so the rewritten tick is on two
+    # lines. Splitting them is already done; counting the overlap once is the
+    # other half of it.
+    @damaged """
+    1793325868 mal-63832-e1 351793401345 movie-1765072 2
+    1793401350 movie-1765072 51793450449 movie-1283515 1
+    1793450449 movie-1283515 11793460753 tv-110316-s2e1 1
+    """
+
+    test "every tick in it is read", %{dir: dir} do
+      File.mkdir_p!(Path.join(dir, "ticks"))
+      File.write!(Path.join([dir, "ticks", "bc1fd6af.log"]), @damaged)
+
+      ticks = Stints.ticks()
+      keys = for {_at, key, _s} <- ticks, do: key
+
+      assert "mal-63832-e1" in keys
+      assert "movie-1765072" in keys
+      assert "movie-1283515" in keys
+      assert "tv-110316-s2e1" in keys
+    end
+
+    test "and the tick on two lines is counted once", %{dir: dir} do
+      # `1793450449 movie-1283515 1` ends the second line and begins the third.
+      # Read naively that is two seconds of a film watched for one.
+      File.mkdir_p!(Path.join(dir, "ticks"))
+      File.write!(Path.join([dir, "ticks", "bc1fd6af.log"]), @damaged)
+
+      overlap = for {1_793_450_449, "movie-1283515", s} <- Stints.ticks(), do: s
+
+      assert overlap == [1], "counted #{length(overlap)} times: #{inspect(overlap)}"
+    end
+
+    test "while two ticks a second apart stay two ticks", %{dir: dir} do
+      # Deduplication is by the second *and* the title, so an ordinary log is
+      # untouched: this is damage repair, not rounding.
+      File.mkdir_p!(Path.join(dir, "ticks"))
+
+      File.write!(
+        Path.join([dir, "ticks", "aaaaaaaa.log"]),
+        "1793450449 movie-1 5\n1793450450 movie-1 5\n1793450451 movie-2 5\n"
+      )
+
+      assert length(Stints.ticks()) == 3
+    end
+
+    test "and the longer of two readings of one tick is the one kept", %{dir: dir} do
+      # The rewritten line is the extended one, so when the same second and
+      # title appear twice the larger is what was written last.
+      File.mkdir_p!(Path.join(dir, "ticks"))
+      File.write!(Path.join([dir, "ticks", "aaaaaaaa.log"]), "1793450449 movie-1 3\n1793450449 movie-1 47\n")
+
+      assert [{1_793_450_449, "movie-1", 47}] = Stints.ticks()
+    end
+  end
+
   test "two writers at once lose nothing", %{scope: scope} do
     keys = ["tv-110316-s2e1", "movie-603"]
 
