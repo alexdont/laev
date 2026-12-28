@@ -581,8 +581,8 @@ defmodule Laev.CLI do
     {"LAEV_AUTOPLAY", "Autoplay the next episode", {:cycle, ["off", "on"]}},
     {"LAEV_SKIP", "Skip intros & credits", {:cycle, ["ask", "auto", "off"]}},
     {:divider, "language"},
-    {"LAEV_LANG", "Audio language", :text},
-    {"LAEV_SUBS", "Subtitle language", :text},
+    {"LAEV_LANG", "Audio language", {:pick, :language}},
+    {"LAEV_SUBS", "Subtitle language", {:pick, :subtitles}},
     {:divider, "appearance"},
     {"LAEV_POSTERS", "Poster previews", {:cycle, ["auto", "ascii", "ascii-bg", "off"]}},
     {:divider, "player & files"},
@@ -1330,8 +1330,8 @@ defmodule Laev.CLI do
   defp setting_value("LAEV_SKIP"), do: Config.skip()
   defp setting_value("LAEV_PLAYER"), do: Config.player()
   defp setting_value("LAEV_POSTERS"), do: Config.posters()
-  defp setting_value("LAEV_LANG"), do: Config.lang()
-  defp setting_value("LAEV_SUBS"), do: Config.subs_lang() || "off"
+  defp setting_value("LAEV_LANG"), do: Config.language_name(Config.lang())
+  defp setting_value("LAEV_SUBS"), do: Config.language_name(Config.subs_lang()) || "off"
 
   defp setting_value("LAEV_DOWNLOAD_DIR"),
     do: Laev.Scope.get(:download_dir) || Path.join(System.user_home!(), "Videos")
@@ -1347,6 +1347,24 @@ defmodule Laev.CLI do
     note_setting(key, next)
   end
 
+  # A language is picked from a list, not typed.
+  #
+  # It was typed, because a setting is a string and "en" is a short one — but
+  # the codes are not guessable ("ja", not "jp"; "zh" for Mandarin), a wrong one
+  # ranks nothing and says nothing about why, and `normalise_lang/1` exists
+  # mostly to rescue what people typed instead. The list is the same table the
+  # ranking reads, so a menu cannot offer a language laev would not recognise.
+  defp change_setting(key, label, {:pick, kind}) do
+    current = current_language(kind)
+    options = language_options(kind)
+    initial = Enum.find_index(options, fn {code, _label} -> code == current end)
+
+    case pick(options, &elem(&1, 1), "#{label} · enter chooses · esc keeps #{setting_value(key)}", nil, initial) do
+      nil -> :ok
+      {code, _label} -> save_setting(key, code)
+    end
+  end
+
   defp change_setting(key, label, :text) do
     case IO.gets("  #{label} [#{setting_value(key)}] — new value (enter keeps): ") do
       :eof ->
@@ -1358,6 +1376,20 @@ defmodule Laev.CLI do
           value -> save_setting(key, value)
         end
     end
+  end
+
+  defp current_language(:subtitles), do: Config.subs_lang() || "off"
+
+  defp current_language(:language), do: Config.lang()
+
+  # Subtitles can be turned off; audio is always some preference, and "off"
+  # there would only mean "English" by another name.
+  defp language_options(:subtitles) do
+    [{"off", "Off — no subtitles"} | language_options(:language)]
+  end
+
+  defp language_options(:language) do
+    Enum.map(Config.languages(), fn {code, name} -> {code, "#{name} (#{code})"} end)
   end
 
   # Switching player is the one toggle that changes what laev can do rather

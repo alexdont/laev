@@ -194,7 +194,11 @@ defmodule Laev.Config do
     key = value |> String.trim() |> String.downcase()
 
     cond do
-      key in ["", "off", "no", "none"] -> nil
+      # "no" is Norwegian, not an answer. It read as "off" here for as long as
+      # this function existed, which made Norwegian the one language that could
+      # not be chosen — and, because release tracks come through here too, made
+      # every Norwegian audio track rank as a language laev did not know.
+      key in ["", "off", "none"] -> nil
       code = Map.get(language_codes(), key) -> code
       true -> key
     end
@@ -243,6 +247,36 @@ defmodule Laev.Config do
     "vi" => ~w(vietnamese vie vi),
     "id" => ~w(indonesian ind id)
   }
+
+  @doc """
+  The languages laev knows, as `{code, name}`, for anything that offers a
+  choice of one.
+
+  The same table the aliases are built from, so a menu cannot come to offer a
+  language the ranking does not recognise, or miss one it does. English first —
+  it is the default and most people's answer — then the rest alphabetically.
+  """
+  @spec languages() :: [{String.t(), String.t()}]
+  def languages do
+    @language_names
+    |> Enum.map(fn {code, [name | _aliases]} -> {code, String.capitalize(name)} end)
+    |> Enum.sort_by(fn {code, name} -> {code != "en", name} end)
+  end
+
+  @doc """
+  What to call a language code, for a screen that has to show one. The code
+  itself when laev has no name for it — a setting may hold anything somebody
+  typed, and a code still ranks releases that carry it.
+  """
+  @spec language_name(String.t() | nil) :: String.t() | nil
+  def language_name(nil), do: nil
+
+  def language_name(code) do
+    case List.keyfind(languages(), code, 0) do
+      {^code, name} -> name
+      _ -> code
+    end
+  end
 
   defp build_language_codes do
     for {code, names} <- @language_names, name <- [code | names], into: %{}, do: {name, code}

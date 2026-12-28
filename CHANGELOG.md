@@ -3,6 +3,33 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.68
+
+**Languages are picked from a list now, not typed.**
+
+Settings → Audio language and Subtitle language open the same picker everything
+else in laev uses, with the current one under the cursor and the rest by name:
+*Japanese (ja)*, not a field waiting for a code. The rows read "English" rather
+than "en", and subtitles open on "Off — no subtitles", which is the one choice
+there that is not a language.
+
+The list is built from the alias table the ranking already reads, so a menu
+cannot come to offer a language laev would not recognise — the thing that makes
+a typed code worse than it looks: a wrong one ranks nothing and says nothing
+about why. `normalise_lang/1`, which rescues "French", "fre", "fra" and "FR"
+into one code, exists mostly for a question that should not have been asked.
+
+**And one the picker found: Norwegian was not a language laev could choose.**
+`normalise_lang/1` read `"no"` as a way of saying off — before it read it as a
+code — so picking Norwegian saved `"no"` and the setting read back as English.
+The same function reads the languages off releases and media tracks, so this
+cost more than a setting: **every Norwegian audio track ranked as a language
+laev had never heard of.** `"no"` is Norwegian now; off is "off", "none" or
+empty, and the subtitle picker offers it outright.
+
+One thing to know if you set it by hand: a config that literally says
+`LAEV_SUBS=no` meant off before and means Norwegian now.
+
 ## 0.1.67
 
 **"34 you're watching", and the page it opened had 18 rows.**
