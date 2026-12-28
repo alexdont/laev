@@ -8,8 +8,9 @@ Earlier releases are described in full at
 **Home went back one page.**
 
 On the page that comes up once something is playing, "⌂ home — back to the
-menu" called `Laev.Nav.back/0` — which pops one screen off the stack and runs
-it, exactly what esc does two lines below it in the same `case`. So from a play
+menu" called the same private `back` the esc key uses — which takes one screen
+off the stack with `Laev.Nav.pop/0` and runs it, exactly what esc does two lines
+below it in the same `case`. So from a play
 reached through search → results, "home" landed on the results. Quit worked,
 esc worked, and home was a second esc wearing a house.
 
