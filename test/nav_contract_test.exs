@@ -17,6 +17,33 @@ defmodule Laev.NavContractTest do
 
   @source Path.join(__DIR__, "../lib/laev/cli.ex") |> Path.expand()
 
+  describe "a row that says home" do
+    test "goes home, rather than one step towards it" do
+      # `back/0` pops one screen and runs it, so a home row wired to it does
+      # precisely what esc does — from a play reached through search → results,
+      # "home" landed back on the results. The row is in a list of tuples
+      # dispatched by a `case`, so this is read from the source: there is no
+      # way to ask the picker what it would do without a terminal.
+      clauses = Regex.scan(~r/\{:home, _\} ->\s*\n?\s*([a-z_]+\(\))/, File.read!(@source))
+
+      assert clauses != [], "no home row found at all — did the key change?"
+
+      for [_match, call] <- clauses do
+        assert call == "main_menu()",
+               "a home row calls #{call}, which is not the way home"
+      end
+    end
+
+    test "and the menu it goes to forgets the way back" do
+      # Which is what makes one call enough: arriving home with a stack still
+      # under it would make the next esc walk back into the play it came from.
+      source = File.read!(@source)
+      [_all, body] = Regex.run(~r/defp main_menu do\n(.{0,400})/s, source)
+
+      assert body =~ "Laev.Nav.reset()"
+    end
+  end
+
   describe "the stack itself" do
     test "popping runs the screen that was pushed, which is the whole hazard" do
       Nav.reset()

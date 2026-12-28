@@ -3,6 +3,20 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.69
+
+**Home went back one page.**
+
+On the page that comes up once something is playing, "⌂ home — back to the
+menu" called `Laev.Nav.back/0` — which pops one screen off the stack and runs
+it, exactly what esc does two lines below it in the same `case`. So from a play
+reached through search → results, "home" landed on the results. Quit worked,
+esc worked, and home was a second esc wearing a house.
+
+It calls `main_menu/0` now, which clears the stack itself — that is what makes
+one call enough from however deep the page was reached, rather than arriving
+home with a play still underneath it for the next esc to walk back into.
+
 ## 0.1.68
 
 **Languages are picked from a list now, not typed.**

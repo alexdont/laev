@@ -5102,7 +5102,12 @@ defmodule Laev.CLI do
           if Tmdb.account?(), do: rate_series_on_tmdb(ctx), else: explain_tmdb_login()
           post_play_menu(ctx, stream)
         {:search, _} -> menu_search()
-        {:home, _} -> back()
+        # Home is home, not one step towards it. `back/0` pops a single screen
+        # and runs it, so this row did exactly what esc does on the line below
+        # — from a play reached through search → results, "home" landed back on
+        # the results. `main_menu/0` clears the stack itself, which is what
+        # makes it the way home from however deep this is.
+        {:home, _} -> main_menu()
         {:quit, _} -> quit_laev()
         # Esc backs out a level here like it does everywhere else, rather than
         # ending the session — mpv is detached, so the main menu is usable
