@@ -30,6 +30,32 @@ defmodule Laev.SessionCache do
   defp scoped(key), do: {__MODULE__, Laev.Scope.tag(), key}
 
   @doc """
+  Everything cached in this process, to hand to another one.
+
+  Per-process is the right lifetime and the wrong boundary for work that fans
+  out: `Laev.Shelf` reads the whole account once and caches it — "a shelf of
+  eighty titles should not read the tick log eighty times" — and then builds
+  its rows in eight tasks, each starting with an empty dictionary and reading
+  the tick log again. On one account that was 89 reads of it, 159,676 file
+  reads and 37 million JSON decodes for a page that had already been told
+  everything it needed.
+
+  So `Laev.Scope`'s tasks carry these along with the scope. The keys hold the
+  scope tag they were cached under, so what travels cannot be read as another
+  account's answer.
+  """
+  @spec export() :: [{tuple(), term()}]
+  def export do
+    for {{__MODULE__, _tag, _key}, _value} = entry <- Process.get(), do: entry
+  end
+
+  @doc "Take entries from `export/0` into this process."
+  @spec import([{tuple(), term()}]) :: :ok
+  def import(entries) when is_list(entries) do
+    Enum.each(entries, fn {key, value} -> Process.put(key, value) end)
+  end
+
+  @doc """
   The cached value for `key`, or `fun.()` when there is none or it has aged
   past `ttl_s` seconds. `nil` results are returned but never stored.
   """

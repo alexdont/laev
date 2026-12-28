@@ -202,24 +202,38 @@ defmodule Laev.Scope do
   def async_stream(enumerable, fun, opts \\ []) do
     scope = current()
     overrides = overrides()
-    Task.async_stream(enumerable, fn item -> with_scope(scope, overrides, fn -> fun.(item) end) end, opts)
+    cached = Laev.SessionCache.export()
+
+    Task.async_stream(
+      enumerable,
+      fn item -> with_scope(scope, overrides, cached, fn -> fun.(item) end) end,
+      opts
+    )
   end
 
   @doc "Task.async, with the scope carried across."
   def async(fun) do
     scope = current()
     overrides = overrides()
-    Task.async(fn -> with_scope(scope, overrides, fun) end)
+    cached = Laev.SessionCache.export()
+    Task.async(fn -> with_scope(scope, overrides, cached, fun) end)
   end
 
   @doc "spawn, with the scope carried across."
   def spawn(fun) do
     scope = current()
     overrides = overrides()
-    Kernel.spawn(fn -> with_scope(scope, overrides, fun) end)
+    cached = Laev.SessionCache.export()
+    Kernel.spawn(fn -> with_scope(scope, overrides, cached, fun) end)
   end
 
-  defp with_scope(scope, overrides, fun) do
+  # What travels to work that happens elsewhere: the scope, the overrides, and
+  # what has already been read for this account — see `Laev.SessionCache.export/0`
+  # for why the last of those is not an optimisation so much as the difference
+  # between reading the tick log once and reading it once per row.
+  defp with_scope(scope, overrides, cached, fun) do
+    Laev.SessionCache.import(cached)
+
     bound = if overrides == %{}, do: fun, else: fn -> with_overrides(overrides, fun) end
 
     case scope do

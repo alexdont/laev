@@ -129,6 +129,7 @@ defmodule Laev.Shelf do
     else
       cards = load_cards(card_keys(shows, anime, loose), report)
       if anime != [], do: refresh_anime_map_later()
+      warm_account_reads()
 
       # Anime ordered after the shows, and ordered among themselves already — the
       # index continues across both so one sort keeps the whole page in order.
@@ -158,6 +159,25 @@ defmodule Laev.Shelf do
       |> remember_aired_seasons()
       |> divide_sections()
     end
+  end
+
+  # Read the account-wide answers here, before the rows fan out.
+  #
+  # They are cached per process and the tasks now carry that cache with them
+  # (`Laev.Scope.async_stream/3`), so whichever of them is read *first* decides
+  # where it is read: here, once, or in eight tasks at once because none of
+  # them had been asked yet. One account's shelf spent 12.5 seconds reading the
+  # tick log 89 times — once per row — for want of this one line.
+  defp warm_account_reads do
+    watch_dates()
+    measured_by_item()
+    claimed_dates()
+    anime_marks()
+    marks_by_show()
+    :ok
+  rescue
+    # A page that cannot warm its cache still draws; it is slower, not broken.
+    _ -> :ok
   end
 
   # At most one attempt an hour per machine, however many pages ask.
@@ -904,7 +924,7 @@ defmodule Laev.Shelf do
     entries = Laev.Resume.all()
     history = Map.new(entries, &{{&1["type"], &1["tmdb_id"]}, &1["updated_at"]})
     anime = anime_list()
-    claimed = Laev.Position.claimed_dates()
+    claimed = claimed_dates()
     sessions = watch_dates()
 
     # The history knows the names of everything laev played, and the name cache

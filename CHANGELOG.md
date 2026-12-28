@@ -3,6 +3,39 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.64
+
+**A shelf of eighty titles read the whole account eighty times.**
+
+`Laev.Shelf` says plainly what it means to do — "a shelf of eighty titles
+should not read the tick log eighty times" — and caches the account-wide
+answers in `Laev.SessionCache` to make sure of it. Then it builds its rows in
+eight tasks, and `SessionCache` lives in the process dictionary, so every task
+started with an empty one and read everything again.
+
+roki measured it on a live account of 4,700 sessions and 14,000 position
+files: **12.5 seconds, every time**, with `Laev.Stints.sessions/1` called once
+per row, 159,676 file reads and 37 million JSON decodes — 30% of the whole
+page in `Jason.Decoder.string/6`. Reproduced here on a smaller account (8,855
+position files): **3,459 ms**.
+
+Two halves, and neither works without the other:
+
+* **What has been read travels.** `Laev.Scope`'s `async/1`, `async_stream/3`
+  and `spawn/1` already carry the scope and the overrides into work that
+  happens elsewhere; they carry this account's cached answers too now. The
+  keys hold the scope tag they were cached under, so what travels cannot be
+  read as another account's — the thing that once made a watchlist of
+  twenty-seven titles report five.
+* **The shelf reads before it fans out.** Whichever task asks first decides
+  where an answer is read, so asking here, once, is what makes the first half
+  worth anything.
+
+**3,459 ms → 1,300 ms** on the account it was measured on, the same
+eighty-eight rows. What remains is one pass each over the position files for
+`measured_by_item/0` and `claimed_dates/0`, which is the next thing worth
+measuring rather than guessing at.
+
 ## 0.1.63
 
 **The Windows mpv can play for laev now, and still be told what it played.**
