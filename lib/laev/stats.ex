@@ -528,10 +528,25 @@ defmodule Laev.Stats do
       # measured keeps its own figure.
       {%{watched: watched, skipped: past}, _}
       when progress in [:done, :seen] and is_integer(runtime) and runtime > 0 ->
-        if watched < div(runtime, 2) do
-          {bump(acc, key, names, runtime, runtime - watched, progress), unknown, skipped + past, measured}
-        else
-          {bump(acc, key, names, watched, 0, progress), unknown, skipped + past, measured + 1}
+        cond do
+          watched < div(runtime, 2) ->
+            {bump(acc, key, names, runtime, runtime - watched, progress), unknown, skipped + past, measured}
+
+          # Finished, and the playhead covered the film between what was
+          # watched here and what it was moved past: the rest was watched
+          # somewhere laev could not see.
+          #
+          # Half a film on a phone, in a player that reports nothing, then
+          # finished here by seeking to where it stopped — which is the
+          # ordinary way that split happens — used to lose the phone's half
+          # outright, and lose it on a cliff: a second under half the runtime
+          # counted the whole film, a second over counted only the measured
+          # part.
+          resumed_from_elsewhere?(watched, past, runtime) ->
+            {bump(acc, key, names, runtime, runtime - watched, progress), unknown, skipped + past, measured}
+
+          true ->
+            {bump(acc, key, names, watched, 0, progress), unknown, skipped + past, measured + 1}
         end
 
       # Measured: the seconds really played here, and what was seeked past.
@@ -548,6 +563,27 @@ defmodule Laev.Stats do
       {_, seconds} ->
         {bump(acc, key, names, seconds, 0, progress), unknown, skipped, measured}
     end
+  end
+
+  # Was this a film picked up from somewhere else, rather than one watched
+  # through with a few trims?
+  #
+  # The skip has to be large enough to be a resume — a tenth of the runtime —
+  # because a minute jumped over the credits is not a part of the film watched
+  # anywhere, and reading it as one would quietly add a few minutes to every
+  # film anybody ever finished.
+  #
+  # And together they have to span most of the film: 85% of it, which is what
+  # `Laev.Position.watched?/2` has always meant by "all of it", sampling
+  # losses and unwatched credits included.
+  #
+  # What this cannot tell apart: a film resumed from where a phone left off,
+  # and one whose first half was skipped and never watched at all. They are the
+  # same seek. The first is the ordinary case and the second is nearly nobody,
+  # so the assumption goes to the first — and lands in the off-laev half of the
+  # figures, where the page says plainly it was not measured.
+  defp resumed_from_elsewhere?(watched, past, runtime) do
+    past >= div(runtime, 10) and watched + past >= runtime * 0.85
   end
 
   # What a whole-show mark adds on top of its episodes: the rest of the run. A

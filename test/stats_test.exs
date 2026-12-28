@@ -42,6 +42,64 @@ defmodule Laev.StatsTest do
     assert stats.unknown == 0
   end
 
+  describe "a film finished here that was started somewhere else" do
+    # Half of Beware Boiuna on a phone, in a player that reports nothing, then
+    # finished on the computer by seeking to where it stopped. That split is
+    # the ordinary one, and the phone's half used to vanish — on a cliff, too: a
+    # second under half the runtime counted the whole film, a second over
+    # counted only the measured part.
+    test "counts the whole film, the unmeasured part as off laev", %{dir: dir} do
+      position(dir, "movie-700", "done")
+      # 90 minutes: 45 seeked past, 45 watched here.
+      played(dir, "movie-700", "2700 2700")
+      runtimes(dir, %{"movie-700" => 5400})
+
+      stats = Stats.all_time()
+
+      assert stats.seconds == 5400, "the film, not half of it"
+      assert stats.in_laev == 2700, "what was measured here"
+      assert stats.off_laev == 2700, "and what was not, said to be assumed"
+    end
+
+    test "a film watched through with a trim keeps its measured figure", %{dir: dir} do
+      # A minute jumped over the credits is not part of a film watched
+      # elsewhere, and reading it as one would add a few minutes to every film
+      # anybody ever finished.
+      position(dir, "movie-701", "done")
+      played(dir, "movie-701", "5280 60")
+      runtimes(dir, %{"movie-701" => 5400})
+
+      stats = Stats.all_time()
+
+      assert stats.seconds == 5280
+      assert stats.off_laev == 0
+    end
+
+    test "a seek that does not span the film counts only what was watched", %{dir: dir} do
+      # Twenty minutes watched and ten skipped, of ninety: most of the film was
+      # never anywhere near the playhead, so nothing is assumed about it.
+      position(dir, "movie-702", "done")
+      played(dir, "movie-702", "3000 600")
+      runtimes(dir, %{"movie-702" => 5400})
+
+      assert Stats.all_time().seconds == 3000
+    end
+
+    test "and a mark with almost no measurement still counts the runtime", %{dir: dir} do
+      # The older rule, which this must not undo: a browser that played a film
+      # to the end wrote "done" and a handful of seconds, because nothing was
+      # measuring — and Endgame read as four minutes.
+      position(dir, "movie-703", "done")
+      played(dir, "movie-703", "240 0")
+      runtimes(dir, %{"movie-703" => 10_860})
+
+      stats = Stats.all_time()
+
+      assert stats.seconds == 10_860
+      assert stats.off_laev == 10_860 - 240
+    end
+  end
+
   test "a finished play and a hand mark are worth the same, in different buckets", %{dir: dir} do
     position(dir, "movie-1", "done")
     position(dir, "movie-2", "seen")

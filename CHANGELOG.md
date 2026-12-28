@@ -3,6 +3,39 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.66
+
+**Half a film watched on a phone came back to nothing.**
+
+The first half of *Beware Boiuna* on a phone, in a player that reports nothing,
+then finished on the computer by seeking to where it stopped — which is the
+ordinary way that split happens. The hours counted the measured half and threw
+the other away.
+
+And on a cliff, which is the part worth saying: a second under half the runtime
+counted the *whole* film, a second over counted only what laev had measured.
+Resuming at the midpoint of a ninety-minute film was the difference between
+ninety minutes and forty-five.
+
+A finished film now counts its runtime when the playhead covered it — what was
+watched here plus what it was moved past — with the difference landing in the
+off-laev half of the figures, where the page says plainly it was not measured.
+
+Two things keep that from becoming a licence to invent hours. The skip has to
+be large enough to be a resume (a tenth of the runtime), because a minute
+jumped over the credits is not part of a film watched anywhere, and reading it
+as one would add a few minutes to every film anybody ever finished. And the two
+together have to span 85% of it, which is what `Laev.Position.watched?/2` has
+always meant by "all of it".
+
+What this cannot tell apart: a film picked up from where a phone left off, and
+one whose first half was skipped and never watched at all. They are the same
+seek, from laev's side. The assumption goes to the first because it is the
+ordinary case — and it is shown as assumed rather than measured.
+
+A `--start=` resume is not affected either way: mpv begins *at* that position,
+so laev's own resumes never counted as skipping anything.
+
 ## 0.1.65
 
 **A subscription that ran out said nothing, then failed fifty times.**
