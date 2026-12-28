@@ -18,13 +18,28 @@ defmodule Laev.UpdateCheck do
         :unknown
 
       latest ->
-        case Version.compare(current, latest) do
-          :lt -> {:update, current, latest}
-          _ -> {:current, current}
-        end
+        verdict(current, latest)
     end
   rescue
     _ -> :unknown
+  end
+
+  @doc """
+  What the running version is, next to the newest release there is.
+
+  `{:ahead, …}` is a build made here that GitHub has never seen — the one about
+  to be pushed, with everything in it that the release does not have yet. It
+  used to come back `{:current, …}` and say "up to date", which is true of
+  nothing: it is not up to date with GitHub, it is in front of it, and reading
+  "up to date" on a build you have just changed is how you come to test the
+  wrong binary for half an hour.
+  """
+  def verdict(current, latest) do
+    case Version.compare(current, latest) do
+      :lt -> {:update, current, latest}
+      :gt -> {:ahead, current, latest}
+      :eq -> {:current, current}
+    end
   end
 
   defp current_version, do: Application.spec(:laev, :vsn) |> to_string()

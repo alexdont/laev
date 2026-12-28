@@ -2229,6 +2229,22 @@ defmodule Laev.CLI do
       {:ok, {:current, version}} ->
         IO.puts(:stderr, IO.ANSI.format([:faint, "  v#{version} — up to date\n", :reset]))
 
+      # A build that is in front of every release: the local one, with whatever
+      # is not pushed yet in it. Saying "up to date" here is how you come to
+      # test yesterday's binary and wonder why the fix is not in it.
+      {:ok, {:ahead, current, latest}} ->
+        IO.puts(
+          :stderr,
+          IO.ANSI.format([
+            :cyan,
+            "  ✦ v#{current} — local build",
+            :reset,
+            :faint,
+            ", ahead of v#{latest} on GitHub\n",
+            :reset
+          ])
+        )
+
       {:ok, {:update, current, latest}} ->
         IO.puts(
           :stderr,
