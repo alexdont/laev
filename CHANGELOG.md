@@ -3,6 +3,46 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.70
+
+**"exit: offline (413, Content Too Large)" — which was two wrong things in one line.**
+
+The server had read the request and refused its *size*. Nothing was wrong with
+the network, the connection or the key, and saying "offline" sent the user
+looking at their wifi. A refused body now says so, and says how big it was.
+
+Then the body itself, which had three things wrong with it:
+
+**A backup that was never meant to leave the machine.** `Laev.Days` keeps a
+`.log.bak` beside a log it folds, so there is a way back from a bad fold. The
+sync read whatever was in the directory, so it went up with the rest and down
+onto every other device: **665 KiB of a 1.64 MiB document, one file.** A Mac's
+`.DS_Store` rode along the same way. Only laev's own records travel now, and a
+stray already in the document is retired *empty* — an ordinary tombstone keeps
+what the record held, which for a 665 KiB copy of a log is the problem rather
+than the fix.
+
+**A log that only folded when you opened Stats.** It folds back to one line a
+day once it gets long, but that ran inside `totals/0` — so on a device whose
+owner never opens that page, every five-second line stayed: **22,447 of them
+across 52 days**, where 52 lines say the same thing. It folds when the sync
+gathers it now, which is the other moment the size matters. Another device's
+log is still never touched: folding in days laev did not record here would
+duplicate them.
+
+**And the whole document in one request.** The full sync — which is what runs
+at exit — sent everything as one body, so the account only had to grow before
+it stopped fitting. When a server refuses it, the same records go through the
+merge endpoint in pieces that fit instead. Merges are last-write-wins and a
+merge of every record, tombstones included, says what the whole document says —
+so nothing is lost, and a run that stops halfway leaves the server holding a
+prefix rather than a half-written record.
+
+**1.64 MiB → 0.6 MiB** on the account this was found on. Worth being plain
+about what that does and does not fix: the part that grows with the library
+still grows, at roughly **1.2 MiB at twice this size** — the batching is what
+keeps that from mattering, not the shrinking.
+
 ## 0.1.69
 
 **Home went back one page.**

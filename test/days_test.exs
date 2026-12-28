@@ -122,4 +122,57 @@ defmodule Laev.DaysTest do
     assert length(folded) == 20, "one line per day after folding"
     assert Days.totals() == before, "folding must not change what was watched"
   end
+
+  describe "folding, now that the log is a thing laev sends" do
+    test "a long log folds on request, not only when Stats is opened" do
+      # Folding used to happen inside `totals/0` alone, so a device whose owner
+      # never opened Stats kept every five-second line for ever: 22,447 of them
+      # across 52 days on the machine this was found on. That file goes into
+      # the sync document whole, on every sync, and the server refused it.
+      lines = for n <- 1..6_000, do: "2026-12-#{rem(n, 28) + 1 |> Integer.to_string() |> String.pad_leading(2, "0")} 5"
+      log(nil, lines)
+      path = Laev.Position.log_file()
+
+      # `totals/0` folds as it reads, so it cannot be called first here: doing
+      # that would fold the log and leave `compact_own/0` with nothing to do,
+      # and the test would pass whatever `compact_own/0` did. The expected
+      # total is counted from what was written instead — 6,000 lines of five
+      # seconds.
+      was = File.read!(path) |> String.split("\n", trim: true) |> length()
+
+      Days.compact_own()
+
+      now = File.read!(path) |> String.split("\n", trim: true) |> length()
+
+      assert was == 6_000
+      assert now <= 28, "folded to one line a day, got #{now}"
+      assert Days.totals() |> Map.values() |> Enum.sum() == 6_000 * 5, "folding lost seconds"
+    end
+
+    test "a short one is left exactly as it is" do
+      # Rewriting a file nobody is struggling with is only a chance to damage
+      # it, and the log is append-only for a reason.
+      log(nil, ["2026-12-01 60", "2026-12-01 60", "2026-12-02 30"])
+      path = Laev.Position.log_file()
+      before = File.read!(path)
+
+      Days.compact_own()
+
+      assert File.read!(path) == before
+    end
+
+    test "and another device's log is never touched" do
+      # Folding in days laev did not record here would duplicate them the next
+      # time both files are read.
+      log(nil, ["2026-12-01 60"])
+      other = Path.join(Path.dirname(Laev.Position.log_file()), "ffffffff.log")
+      lines = for _n <- 1..6_000, do: "2026-11-01 5"
+      File.write!(other, Enum.join(lines, "\n") <> "\n")
+
+      Days.compact_own()
+
+      assert File.read!(other) |> String.split("\n", trim: true) |> length() == 6_000
+    end
+  end
+
 end

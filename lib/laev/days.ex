@@ -48,6 +48,31 @@ defmodule Laev.Days do
     end)
   end
 
+  @doc """
+  Fold this machine's own log now, if it has grown long enough to be worth it.
+
+  Folding used to happen only inside `totals/0` — so only when something asked
+  for the day totals, which in practice means opening Stats. A device whose
+  owner never opens that page kept every five-second line forever: 22,447 of
+  them across 52 days on the machine this was found on, where 52 lines say the
+  same thing.
+
+  That is a file laev *sends*. The whole sync document is one body on one
+  request, and the server refused it with 413 — so the log is folded before it
+  is gathered, not only when somebody looks at it. Another device's log is
+  never touched, here as everywhere: folding in days laev did not record here
+  would duplicate them the next time both files are read.
+  """
+  @spec compact_own() :: :ok
+  def compact_own do
+    path = own_log()
+
+    case File.read(path) do
+      {:ok, body} -> maybe_compact(body, path)
+      _ -> :ok
+    end
+  end
+
   # Every device's log, plus the single file laev used to keep before the
   # calendar had to survive being synced.
   defp logs do

@@ -397,7 +397,7 @@ defmodule Laev.Sync do
         :ok
 
       {:error, reason} ->
-        note("↻ #{label}: offline (#{inspect_short(reason)})")
+        note("↻ #{label}: #{failure_note(reason)}")
         :error
 
       :disabled ->
@@ -461,34 +461,149 @@ defmodule Laev.Sync do
   defp push(bundle, secrets, etag) do
     headers = if etag, do: [{"if-match", etag} | auth()], else: auth()
 
-    case Req.put(endpoint(), headers: headers, json: to_wire(bundle, secrets), retry: false, receive_timeout: 15_000) do
-      {:ok, %{status: s}} when s in 200..204 -> :ok
-      {:ok, %{status: 412}} -> {:conflict, :etag}
-      {:ok, %{status: 409}} -> {:conflict, :version}
-      {:ok, %{status: s, body: b}} -> {:error, {:http, s, inspect_short(b)}}
+    wire = to_wire(bundle, secrets)
+
+    case Req.put(endpoint(), headers: headers, json: wire, retry: false, receive_timeout: 15_000) do
+      # One body the server will not take. The merge endpoint will take the
+      # same records in several, and a merge of every record — tombstones
+      # included, which is how a deletion travels — says what the whole
+      # document says. So the sync that could not fit goes through in pieces
+      # rather than failing at the door.
+      {:ok, %{status: 413}} -> push_in_batches(bundle)
+      {:ok, %{status: status, body: body}} -> push_outcome(status, body, wire_bytes(wire))
       {:error, e} -> {:error, e}
     end
   end
+
+  # Roughly a quarter of the smallest limit worth designing for. Small enough
+  # that a server refusing one batch is refusing something genuinely odd, big
+  # enough that an account of this size goes in two or three requests.
+  @batch_bytes 256 * 1024
+
+  # The whole bundle through the merge endpoint, in bodies that fit.
+  #
+  # Merges are last-write-wins and idempotent, so a batch that fails can simply
+  # be sent again, and a run that stops halfway leaves the server holding a
+  # prefix of what it would have held — never a half-written record. The
+  # document is only ever *more* up to date than it was.
+  defp push_in_batches(bundle) do
+    batches = batch(bundle, @batch_bytes)
+
+    Enum.reduce_while(batches, :ok, fn part, _acc ->
+      case push_delta(part) do
+        :ok -> {:cont, :ok}
+        # No merge endpoint and a body too big for a PUT: there is nothing left
+        # to try, and saying so beats a silent half-sync.
+        :unsupported -> {:halt, {:error, {:too_large, wire_bytes(to_wire(bundle))}}}
+        {:error, _} = e -> {:halt, e}
+      end
+    end)
+  end
+
+  @doc """
+  Split a bundle into merge-sized pieces, each under `limit` bytes.
+
+  A record never spans two batches: the unit is one record, and a single
+  record larger than the limit goes alone in its own batch rather than being
+  dropped — it is still the best that can be done with it, and the server can
+  then refuse that one thing rather than the whole sync.
+  """
+  def batch(bundle, limit) do
+    bundle
+    |> Enum.flat_map(fn {coll, map} -> for {key, rec} <- map, do: {coll, key, rec} end)
+    |> Enum.reduce({[], empty_bundle(), 0}, fn {coll, key, rec}, {done, current, size} ->
+      bytes = record_bytes(key, rec)
+
+      if size > 0 and size + bytes > limit do
+        {[current | done], put_in(empty_bundle(), [coll, key], rec), bytes}
+      else
+        {done, put_in(current, [coll, key], rec), size + bytes}
+      end
+    end)
+    |> then(fn {done, current, size} -> if size > 0, do: [current | done], else: done end)
+    |> Enum.reverse()
+  end
+
+  defp empty_bundle, do: for(coll <- @collections, into: %{}, do: {coll, %{}})
+
+  defp record_bytes(key, rec) do
+    byte_size(key) + wire_bytes(rec) + 8
+  rescue
+    _ -> 1_024
+  end
+
+  @doc """
+  What an answer to a push means, given how big the body was.
+
+  Both pushes read the same statuses and used to read them twice, in two
+  slightly different lists. 413 is the one worth naming: the server read the
+  request and refused its *size*, so nothing is wrong with the network, the
+  connection or the key, and trying again changes nothing.
+  """
+  def push_outcome(status, body, bytes) do
+    cond do
+      status in 200..204 -> :ok
+      status == 412 -> {:conflict, :etag}
+      status == 409 -> {:conflict, :version}
+      status == 413 -> {:error, {:too_large, bytes}}
+      true -> {:error, {:http, status, inspect_short(body)}}
+    end
+  end
+
+  @doc """
+  The same, for the merge endpoint — where "this server has no such endpoint"
+  is an answer rather than a failure, and means fall back to a full sync.
+
+  A refused *delta* must not fall back to the full one: the full document is
+  larger by definition and would be refused too, twice as slowly.
+  """
+  def delta_outcome(status, body, bytes) do
+    if status in [404, 405, 501],
+      do: :unsupported,
+      else: push_outcome(status, body, bytes)
+  end
+
+  defp wire_bytes(wire) do
+    byte_size(Jason.encode!(wire))
+  rescue
+    _ -> 0
+  end
+
+  @doc false
+  # What a sync failure is, in a line, for the one-liner at startup and exit.
+  def failure_note({:too_large, bytes}) when is_integer(bytes) and bytes > 0 do
+    "too big to save (#{div(bytes, 1024)} KiB) — the server won't take a document this size"
+  end
+
+  def failure_note({:too_large, _bytes}), do: "too big to save — the server won't take a document this size"
+
+  def failure_note({:http, status, body}), do: "server said #{status} (#{inspect_short(body)})"
+
+  # Everything that is actually a network failure, which is what "offline" was
+  # only ever meant to cover: it was printed for every error alike, so a server
+  # refusing a 9 MB body read as a missing connection and sent anybody looking
+  # at their wifi.
+  def failure_note(reason), do: "offline (#{inspect_short(reason)})"
 
   # Send just the changed records to the server's merge endpoint. The server
   # applies them by last-write-wins into the stored doc — no If-Match needed,
   # since a merge can't clobber a concurrent change. A server without a merge
   # endpoint answers 404/405/501, which we treat as "fall back to full sync".
   defp push_delta(delta) do
+    wire = to_wire(delta)
+
     req =
       Req.new(
         method: :patch,
         url: endpoint(),
         headers: auth(),
-        json: to_wire(delta),
+        json: wire,
         retry: false,
         receive_timeout: 15_000
       )
 
     case Req.request(req) do
-      {:ok, %{status: s}} when s in 200..204 -> :ok
-      {:ok, %{status: s}} when s in [404, 405, 501] -> :unsupported
-      {:ok, %{status: s, body: b}} -> {:error, {:http, s, inspect_short(b)}}
+      {:ok, %{status: status, body: body}} -> delta_outcome(status, body, wire_bytes(wire))
       {:error, e} -> {:error, e}
     end
   end
@@ -514,7 +629,16 @@ defmodule Laev.Sync do
   # Each collection becomes %{key => raw}, where raw is the entry map
   # (watchlist/resume) or the string contents (positions/tracks).
 
-  defp read_local do
+  @doc """
+  The whole local bundle, as it would go on the wire — exposed so what reaches
+  the document can be checked without a server to send it to.
+  """
+  def read_local do
+    # Fold the day log before gathering it rather than only when Stats is
+    # opened: an unfolded log is 22,447 lines where 52 say the same thing, and
+    # every one of them goes into the document on every sync.
+    Laev.Days.compact_own()
+
     %{
       watchlist: read_json_map(Path.join(data_dir(), "watchlist.json")),
       resume: read_json_map(Path.join(data_dir(), "resume.json")),
@@ -539,9 +663,30 @@ defmodule Laev.Sync do
     end
   end
 
+  @doc """
+  Whether a file in a synced directory is one of laev's own records.
+
+  `read_dir/1` took whatever was in the directory, so a `.log.bak` — the local
+  copy `Laev.Days` keeps of a log before folding it, which exists so there is a
+  way back from a bad fold and is meaningless anywhere else — went up with the
+  rest, and down onto every other device. One of them was 665 KiB against a
+  1.6 MiB document. A Mac's `.DS_Store` rode along the same way.
+
+  The document is one body on one request, so what is in it decides whether the
+  request is accepted at all: a server answering 413 refuses the whole sync,
+  not the stray.
+  """
+  def own_record?(name) do
+    not (String.starts_with?(name, ".") or
+           String.ends_with?(name, ".bak") or
+           String.ends_with?(name, ".tmp"))
+  end
+
   defp read_dir(dir) do
     case File.ls(dir) do
-      {:ok, names} ->
+      {:ok, all_names} ->
+        names = Enum.filter(all_names, &own_record?/1)
+
         for name <- names, into: %{} do
           {name, File.read(Path.join(dir, name)) |> case(do: ({:ok, b} -> String.trim(b); _ -> ""))}
         end
@@ -606,6 +751,16 @@ defmodule Laev.Sync do
 
   defp reconcile_one(coll, key, cur, old, now) do
     cond do
+      # A stray that should never have travelled — a `.log.bak`, a `.DS_Store`
+      # — and is already in the document. Tombstoning it the ordinary way keeps
+      # `old["data"]`, which for the 665 KiB copy of a folded log is the whole
+      # problem rather than the fix, so this one is retired empty. Only names
+      # `own_record?/1` rejects, which no device has any business holding.
+      not own_record?(key) ->
+        if old && old["deleted"] && blank?(old["data"]),
+          do: old,
+          else: %{"data" => "", "updated_at" => now, "deleted" => true}
+
       # An empty file where something was known. A position, a hold, a played
       # line is never legitimately empty — laev writes "seen", "done", a number
       # — so this is a file caught mid-write, and the answer is "I don't know",
