@@ -64,30 +64,56 @@ defmodule Laev.Shelf do
     shows = unfinished_shows()
     anime = unfinished_anime()
     loose = unfinished_resumes(shows, anime)
-    held = Laev.Holds.set()
+    marks = anime_marks()
 
-    {held_shows, rest} = Enum.split_with(shows, fn {{type, id}, _marks} -> MapSet.member?(held, {type, id}) end)
-    {caught_up, behind_shows} = Enum.split_with(rest, fn {{_type, id}, marks} -> caught_up_by_cache?(id, marks) end)
-    {held_anime, behind_anime} = Enum.split_with(anime, fn {_id, entry} -> entry && entry.status == "on_hold" end)
-    {held_loose, behind_loose} = Enum.split_with(loose, &Laev.Holds.held?(&1["type"], &1["tmdb_id"]))
+    # The cards laev already has, and no request for the ones it hasn't. The
+    # page fetches what is missing because it is about to draw it; a number on
+    # the home screen is not worth making somebody wait for, and a title laev
+    # knows nothing about counts as something you are in the middle of — which
+    # is what it was already doing, and is the honest answer for it.
+    cards = Laev.Cards.get_many(card_keys(shows, anime, loose))
+
+    sections =
+      Enum.map(shows, fn {{type, id}, seasons} -> show_section(type, id, seasons, cards) end) ++
+        Enum.map(anime, fn {mal_id, entry} -> anime_section(entry, Map.get(marks, mal_id, 0)) end) ++
+        Enum.map(loose, &loose_section/1)
+
+    counts = Enum.frequencies(sections)
 
     %{
-      behind: length(behind_shows) + length(behind_anime) + length(behind_loose),
-      caught_up: length(caught_up),
-      held: length(held_shows) + length(held_anime) + length(held_loose),
+      behind: Map.get(counts, :behind, 0),
+      caught_up: Map.get(counts, :caught_up, 0),
+      held: Map.get(counts, :on_hold, 0),
       series_finished: Enum.count(series_marks()),
       anime_finished: length(anime_finished())
     }
   end
 
-  defp caught_up_by_cache?(id, marks) do
-    case Laev.Seasons.aired_seasons(id) do
-      aired when is_integer(aired) and aired > 0 ->
-        Enum.count(marks, fn {season, marked} -> complete_season?(id, season, marked) end) >= aired
-
-      _ ->
-        false
+  # The same three questions `section_of/1` asks of a built row, asked of what
+  # the row would be built from — in the same order, because a show that is both
+  # on hold and caught up belongs under "on hold" on both screens.
+  defp show_section(type, id, seasons, cards) do
+    cond do
+      Laev.Holds.held?(type, id) -> :on_hold
+      caught_up_on_show?(Map.get(cards, {type, id}), seasons) -> :caught_up
+      true -> :behind
     end
+  end
+
+  defp anime_section(nil, _watched), do: :behind
+
+  defp anime_section(anime, watched) do
+    cond do
+      anime.status == "on_hold" -> :on_hold
+      all_watched?(anime, watched) -> :caught_up
+      true -> :behind
+    end
+  end
+
+  # A film you are partway through is never "caught up": there is nothing to be
+  # caught up on, only the rest of it.
+  defp loose_section(entry) do
+    if Laev.Holds.held?(entry["type"], entry["tmdb_id"]), do: :on_hold, else: :behind
   end
 
   # Episode marks, minus anything already called finished. A show you watched two
@@ -759,24 +785,10 @@ defmodule Laev.Shelf do
   # numbers are TMDB's rather than a guess from what laev happens to have looked
   # at.
   defp season_progress_note(details, marks) do
-    real = Enum.filter(details["seasons"] || [], &(&1["season_number"] > 0))
-    today = Date.to_iso8601(Date.utc_today())
+    aired = aired_seasons_of(details)
 
-    aired = Enum.filter(real, &(&1["air_date"] not in [nil, ""] and &1["air_date"] <= today))
-
-    watched =
-      Enum.count(aired, fn season ->
-        number = season["season_number"]
-        total = Laev.Seasons.aired(details["id"], number) || season["episode_count"] || 0
-
-        total > 0 and Map.get(marks, number, 0) >= total
-      end)
-
-    # Caught up is simply "every season that exists to watch is watched" —
-    # whether or not TMDB has announced another one. A show with all four of its
-    # four seasons behind you has nothing for you tonight, which is the thing
-    # worth saying and the reason it sinks down the list.
-    caught_up? = aired != [] and watched == length(aired)
+    watched = watched_seasons(details, aired, marks)
+    caught_up? = caught_up_on_show?(details, marks)
 
     marked = marks |> Map.values() |> Enum.sum()
     episodes = Enum.reduce(aired, 0, fn season, sum -> sum + (season["episode_count"] || 0) end)
@@ -796,6 +808,44 @@ defmodule Laev.Shelf do
       end
 
     %{note: note, caught_up: caught_up?, aired_seasons: length(aired)}
+  end
+
+  # Caught up is simply "every season that exists to watch is watched" — whether
+  # or not TMDB has announced another one. A show with all four of its four
+  # seasons behind you has nothing for you tonight, which is the thing worth
+  # saying and the reason it sinks down the list.
+  #
+  # This is also the menu's number. It used to be asked twice — the page from
+  # the details it had fetched, the menu from `Laev.Seasons`' cache alone — and
+  # the two answers drifted, which is how the home screen came to offer 34 of
+  # something a page of 18 rows then had nothing to show for. One rule now, and
+  # a test that holds the count to the page.
+  @doc false
+  def caught_up_on_show?(details, marks) when is_map(details) do
+    aired = aired_seasons_of(details)
+
+    aired != [] and watched_seasons(details, aired, marks) == length(aired)
+  end
+
+  # Nothing known about the show yet is not caught up: it is something you are
+  # in the middle of until laev learns otherwise.
+  def caught_up_on_show?(_details, _marks), do: false
+
+  defp aired_seasons_of(details) do
+    today = Date.to_iso8601(Date.utc_today())
+
+    (details["seasons"] || [])
+    |> Enum.filter(&(&1["season_number"] > 0))
+    |> Enum.filter(&(&1["air_date"] not in [nil, ""] and &1["air_date"] <= today))
+  end
+
+  defp watched_seasons(details, aired, marks) do
+    Enum.count(aired, fn season ->
+      number = season["season_number"]
+      total = Laev.Seasons.aired(details["id"], number) || season["episode_count"] || 0
+
+      total > 0 and Map.get(marks, number, 0) >= total
+    end)
   end
 
   defp unfinished_row(details, type, id) do

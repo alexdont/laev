@@ -3,6 +3,36 @@
 Earlier releases are described in full at
 <https://github.com/alexdont/laev/releases>.
 
+## 0.1.67
+
+**"34 you're watching", and the page it opened had 18 rows.**
+
+The home row's number and the Watchlist's own sections were the same question
+asked twice, and answered twice. The page classified each row as it built it,
+from the show itself. The menu had a rule of its own — and that rule knew
+nothing about an anime with every episode watched, and read a show's seasons
+from `Laev.Seasons`' cache, which is only written when a page renders. On a
+machine where the Watchlist had never been opened, every show on it counted as
+something still to watch.
+
+Measured on this account: the menu said **33 behind, 22 caught up**; the page
+said **19 and 36**. Of the fourteen it got wrong, eight were anime watched to
+the end and six were shows.
+
+There is one rule now — `caught_up_on_show?/2`, which the page's own note
+already computed — and `tally/0` asks `section_of/1`'s three questions in
+`section_of/1`'s order, so a show you put down counts as on hold on both
+screens rather than moving between the two counts. Both now read **19 / 36 /
+33** on the account above.
+
+The menu uses the cards laev already has and asks for none it hasn't: a number
+on the home screen is not worth making somebody wait for, and a title laev
+knows nothing about counts as one you are in the middle of — which is what it
+already did, and is the honest answer for it.
+
+Worth saying plainly: the tally was the *slower* of the two (1,638 ms against
+347 ms), so this bought correctness and lost nothing.
+
 ## 0.1.66
 
 **Half a film watched on a phone came back to nothing.**
