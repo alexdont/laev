@@ -29,7 +29,18 @@ defmodule Laev.MixProject do
   # Build it with the Erlang the CDN has a build of, or `check_runtime!/1`
   # below will stop and say so:
   #
-  #     MIX_ENV=prod mise exec erlang@29.0.6 zig@0.16.0 -- mix release laev --overwrite
+  #     MIX_ENV=prod BURRITO_TARGET=linux_x86_64 \
+  #       mise exec erlang@29.0.6 zig@0.16.0 -- mix release laev --overwrite
+  #
+  # Testing a rebuild at a version you have already run: burrito unpacks the
+  # payload to ~/.local/share/.burrito/laev_erts-<erts>-<version> once and
+  # re-uses it for any binary carrying that same version, so a second build of
+  # 0.1.68 runs the *first* build's code and nothing says so. Clear it first:
+  #
+  #     rm -rf ~/.local/share/.burrito/laev_erts-*_$(mix app.version)
+  #
+  # It costs nothing — the next run unpacks again — and it is the difference
+  # between testing the fix and testing the binary you built before writing it.
   defp releases do
     [
       laev: [
